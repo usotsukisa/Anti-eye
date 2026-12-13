@@ -65,6 +65,37 @@ if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
     'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"\n    implementation "com.journeyapps:zxing-android-embedded:4.3.0"',
   );
 }
+
+// 3.5 自动递增 versionCode 与固定正式 Release 签名配置（通过环境变量读取密钥，绝不写入明文）
+const versionCode = Number(process.env.ANDROID_VERSION_CODE || 100);
+const versionName = (process.env.ANDROID_VERSION_NAME || '1.3.2').trim();
+gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
+
+if (!gradle.includes('signingConfig signingConfigs.release')) {
+  gradle = gradle.replace(
+    /buildTypes\s*\{\s*release\s*\{/,
+    'buildTypes {\n        release {\n            signingConfig signingConfigs.release',
+  );
+}
+
+if (!gradle.includes('signingConfigs')) {
+  const signingBlock = `
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath != null && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {`;
+  gradle = gradle.replace('buildTypes {', signingBlock);
+}
+
 fs.writeFileSync(appBuildGradle, gradle, 'utf8');
 
 // 4. 在 AndroidManifest.xml 注入权限、明文局域网允许、前台服务与开机自启广播接收器
