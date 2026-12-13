@@ -21,35 +21,45 @@ export const StatsPage: React.FC<StatsPageProps> = ({ stats, onRefresh, onExport
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-        <span className="md3-muted">采用跨端时间区间并集去重算法，避免双端同时亮屏导致时长翻倍。</span>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="md3-btn md3-btn-tonal" style={{ height: 38 }} onClick={onRefresh}>
-            <RefreshCw size={15} />
-            刷新
-          </button>
-          <button className="md3-btn md3-btn-outlined" style={{ height: 38 }} onClick={onExport}>
-            <Download size={15} />
-            导出 JSON
-          </button>
+      {/* 2 列核心 Bento 指标 */}
+      <section className="bento-2">
+        <div className="md3-card-primary-soft">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, opacity: 0.85, fontWeight: 600 }}>
+            <Eye size={15} />
+            今日真实用眼
+          </div>
+          <div className="metric-value" style={{ marginTop: 8 }}>
+            {stats ? formatDurationZh(stats.today.deduplicatedActiveSec) : '0分钟'}
+          </div>
+          <div style={{ fontSize: 11.5, opacity: 0.8, marginTop: 4 }}>跨端重叠已自动去重</div>
         </div>
-      </div>
+
+        <div className="md3-card">
+          <div className="md3-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <CheckCircle2 size={15} color="var(--md-primary)" />
+            7 日休息达成率
+          </div>
+          <div className="metric-value" style={{ marginTop: 8 }}>
+            {stats?.complianceRate ?? 100}%
+          </div>
+          <div className="md3-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+            连续打卡 {stats?.streakDays ?? 1} 天
+          </div>
+        </div>
+      </section>
 
       {/* 今日双端占比 */}
       <section className="md3-card-elevated">
-        <div className="md3-card-header">
-          <div className="md3-card-title">
-            <Eye size={18} color="var(--md-primary)" />
-            今日多端用眼分布
-          </div>
-          <strong style={{ fontSize: 18 }}>
-            共 {stats ? formatDurationZh(stats.today.deduplicatedActiveSec) : '0分钟'}
-          </strong>
+        <div className="md3-card-header" style={{ marginBottom: 12 }}>
+          <div className="md3-card-title">今日双端用眼分布</div>
+          <button className="md3-icon-btn" onClick={onRefresh} title="刷新统计" style={{ width: 34, height: 34 }}>
+            <RefreshCw size={16} />
+          </button>
         </div>
 
         <div
           style={{
-            height: 16,
+            height: 14,
             borderRadius: 999,
             overflow: 'hidden',
             display: 'flex',
@@ -73,31 +83,31 @@ export const StatsPage: React.FC<StatsPageProps> = ({ stats, onRefresh, onExport
           />
         </div>
 
-        <div className="grid-2">
-          <div className="md3-card" style={{ padding: '14px 16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+        <div className="bento-2">
+          <div className="md3-card" style={{ padding: '12px 14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
               <span className="md3-dot" style={{ background: 'var(--md-primary)' }} />
-              <Laptop size={15} />
-              Windows 桌面端
+              <Laptop size={14} />
+              桌面端
             </div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 6 }}>
+            <div style={{ fontSize: 19, fontWeight: 700, marginTop: 6 }}>
               {formatDurationZh(todayDesktop)}
-              <span className="md3-muted" style={{ marginLeft: 8 }}>
-                ({desktopPct}%)
+              <span className="md3-muted" style={{ marginLeft: 6, fontSize: 12 }}>
+                {desktopPct}%
               </span>
             </div>
           </div>
 
-          <div className="md3-card" style={{ padding: '14px 16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+          <div className="md3-card" style={{ padding: '12px 14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
               <span className="md3-dot" style={{ background: 'var(--md-tertiary)' }} />
-              <Smartphone size={15} />
-              Android 移动端
+              <Smartphone size={14} />
+              手机端
             </div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 6 }}>
+            <div style={{ fontSize: 19, fontWeight: 700, marginTop: 6 }}>
               {formatDurationZh(todayMobile)}
-              <span className="md3-muted" style={{ marginLeft: 8 }}>
-                ({mobilePct}%)
+              <span className="md3-muted" style={{ marginLeft: 6, fontSize: 12 }}>
+                {mobilePct}%
               </span>
             </div>
           </div>
@@ -109,22 +119,26 @@ export const StatsPage: React.FC<StatsPageProps> = ({ stats, onRefresh, onExport
         <div className="md3-card-header">
           <div className="md3-card-title">
             <BarChart3 size={18} color="var(--md-primary)" />
-            近 7 日真实用眼趋势
+            近 7 日用眼趋势
           </div>
-          <span className="md3-chip md3-chip-active">
-            <CheckCircle2 size={14} />
-            7日休息达成率 {stats?.complianceRate ?? 100}%
-          </span>
+          <button
+            className="md3-btn md3-btn-text"
+            style={{ height: 32, fontSize: 12.5, padding: '0 8px' }}
+            onClick={onExport}
+          >
+            <Download size={14} />
+            导出
+          </button>
         </div>
 
         <div
           style={{
             display: 'grid',
             gridTemplateColumns: `repeat(${Math.max(1, days.length)}, 1fr)`,
-            gap: 12,
+            gap: 8,
             alignItems: 'end',
-            height: 210,
-            paddingTop: 16,
+            height: 195,
+            paddingTop: 12,
           }}
         >
           {days.map((d, idx) => {
@@ -140,29 +154,28 @@ export const StatsPage: React.FC<StatsPageProps> = ({ stats, onRefresh, onExport
                   alignItems: 'center',
                   height: '100%',
                   justifyContent: 'flex-end',
-                  gap: 8,
+                  gap: 6,
                 }}
-                title={`${d.date}：真实用眼 ${formatDurationZh(d.deduplicatedActiveSec)}，完成休息 ${totalBreaks} 次`}
               >
-                <span className="md3-muted" style={{ fontSize: 11.5 }}>
+                <span className="md3-muted" style={{ fontSize: 11 }}>
                   {d.deduplicatedActiveSec > 0 ? `${Math.round(d.deduplicatedActiveSec / 60)}m` : '-'}
                 </span>
                 <div
                   style={{
                     width: '100%',
-                    maxWidth: 44,
-                    height: `${Math.round(pct * 1.35)}px`,
-                    borderRadius: '14px 14px 6px 6px',
+                    maxWidth: 34,
+                    height: `${Math.round(pct * 1.2)}px`,
+                    borderRadius: '12px 12px 5px 5px',
                     background: isToday ? 'var(--md-primary)' : 'var(--md-primary-container)',
                     transition: 'height 380ms var(--md-ease)',
                   }}
                 />
                 <div style={{ textAlign: 'center' }}>
-                  <div style={{ fontSize: 12, fontWeight: isToday ? 700 : 500 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: isToday ? 700 : 500 }}>
                     {isToday ? '今天' : d.date.slice(5)}
                   </div>
-                  <div className="md3-muted" style={{ fontSize: 11 }}>
-                    休 {totalBreaks} 次
+                  <div className="md3-muted" style={{ fontSize: 10.5 }}>
+                    {totalBreaks}休
                   </div>
                 </div>
               </div>

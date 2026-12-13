@@ -482,6 +482,8 @@ export const App: React.FC = () => {
         }}
         connectionStatus={connectionStatus}
         rttMs={rttMs}
+        isDesktop={isDesktop}
+        hasServerUrl={Boolean(config.serverUrl)}
         onQuickRest={() => handleBreakAction('start_rest')}
         onOpenQr={() => setQrOpen(true)}
       >
@@ -541,6 +543,7 @@ export const App: React.FC = () => {
             rttMs={rttMs}
             clockOffsetMs={clockOffsetMs}
             lanUrls={lanUrls}
+            isDesktop={isDesktop}
             onSaveConfig={handleSaveConfig}
             onRemoveDevice={handleRemoveDevice}
             onOpenQr={() => setQrOpen(true)}

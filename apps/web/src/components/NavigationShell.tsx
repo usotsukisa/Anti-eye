@@ -18,6 +18,8 @@ interface NavigationShellProps {
   onSelectTab: (tab: NavTab) => void;
   connectionStatus: ConnectionStatus;
   rttMs: number | null;
+  isDesktop: boolean;
+  hasServerUrl: boolean;
   onQuickRest: () => void;
   onOpenQr: () => void;
   children: React.ReactNode;
@@ -26,15 +28,15 @@ interface NavigationShellProps {
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ size?: number }> }> = [
   { id: 'dashboard', label: '护眼', icon: Eye },
   { id: 'stats', label: '统计', icon: BarChart3 },
-  { id: 'devices', label: '设备', icon: Laptop },
+  { id: 'devices', label: '连接', icon: Laptop },
   { id: 'settings', label: '设置', icon: Settings },
 ];
 
 const TAB_TITLES: Record<NavTab, string> = {
-  dashboard: 'Anti-Eye 护眼助手',
-  stats: '用眼健康统计',
-  devices: '跨端无缝接力设备',
-  settings: '护眼规则与主题设置',
+  dashboard: 'Anti-Eye',
+  stats: '护眼统计',
+  devices: '跨端连接',
+  settings: '偏好设置',
 };
 
 export const NavigationShell: React.FC<NavigationShellProps> = ({
@@ -42,10 +44,23 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
   onSelectTab,
   connectionStatus,
   rttMs,
+  isDesktop,
+  hasServerUrl,
   onQuickRest,
   onOpenQr,
   children,
 }) => {
+  const statusText =
+    connectionStatus === 'connected'
+      ? isDesktop && rttMs !== null
+        ? `已同步 · ${rttMs}ms`
+        : '已同步'
+      : connectionStatus === 'connecting'
+        ? '连接中'
+        : hasServerUrl
+          ? '离线'
+          : '单机';
+
   return (
     <div className="md3-shell">
       {/* Desktop: Material Design 3 NavigationRail */}
@@ -81,30 +96,33 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
       {/* Main Column */}
       <div className="md3-main-col">
         <header className="md3-topbar">
-          <div className="md3-topbar-title">{TAB_TITLES[activeTab]}</div>
+          <div className="md3-topbar-left">
+            <div className="md3-topbar-title">{TAB_TITLES[activeTab]}</div>
+          </div>
 
           <div className="md3-topbar-actions">
-            <span
+            <button
+              type="button"
+              onClick={() => onSelectTab('devices')}
               className={`md3-chip ${
                 connectionStatus === 'connected'
                   ? 'md3-chip-active'
-                  : connectionStatus === 'offline'
+                  : connectionStatus === 'offline' && hasServerUrl
                     ? 'md3-chip-warn'
                     : ''
               }`}
-              title="跨端实时同步通道状态"
+              style={{ cursor: 'pointer', border: 'none' }}
+              title="点击查看跨端同步状态"
             >
-              {connectionStatus === 'connected' ? <Wifi size={14} /> : <WifiOff size={14} />}
-              {connectionStatus === 'connected'
-                ? `已同步${rttMs !== null ? ` · ${rttMs}ms` : ''}`
-                : connectionStatus === 'connecting'
-                  ? '连接中…'
-                  : '离线模式'}
-            </span>
-
-            <button className="md3-icon-btn" onClick={onOpenQr} title="Android 手机扫码连接">
-              <QrCode size={20} />
+              {connectionStatus === 'connected' ? <Wifi size={13} /> : <WifiOff size={13} />}
+              {statusText}
             </button>
+
+            {isDesktop && (
+              <button className="md3-icon-btn" onClick={onOpenQr} title="Android 手机扫码连接">
+                <QrCode size={20} />
+              </button>
+            )}
           </div>
         </header>
 
@@ -124,7 +142,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
                 onClick={() => onSelectTab(item.id)}
               >
                 <span className="md3-nav-pill">
-                  <Icon size={20} />
+                  <Icon size={21} />
                 </span>
                 <span className="md3-nav-label">{item.label}</span>
               </button>

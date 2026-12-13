@@ -71,6 +71,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const nextBreakIsLong = getNextBreakType(state.cycleCount, settings) === 'long';
   const isPaused = state.phase === 'PAUSED';
   const isResting = state.phase === 'RESTING';
+  const restLabel = nextBreakIsLong
+    ? `${Math.round(settings.longBreakSec / 60)}分钟`
+    : `${settings.shortBreakSec}秒`;
 
   const recentHandoff =
     state.lastHandoff && Date.now() - state.lastHandoff.atMs < 15 * 60 * 1000
@@ -79,25 +82,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <>
-      {/* 游戏防打扰实时提示条 */}
+      {/* 游戏防打扰实时提示条（PC 端可手动关闭，手机端仅静默展示状态） */}
       {state.inGame && (
         <div
           className="md3-card-tonal"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5, fontWeight: 500 }}>
-            <Gamepad2 size={19} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, fontWeight: 500 }}>
+            <Gamepad2 size={18} style={{ flexShrink: 0 }} />
             <span>
-              <strong>游戏防打扰中（{state.gameName || '全屏游戏'}）：</strong>
-              {state.breakDeferredByGame
-                ? '本轮用眼时间已到，已暂缓弹窗，将在本局结束后立即提醒你休息！'
-                : '对局期间不会弹窗打断你，若到点将在本局结束后提示。'}
+              <strong>游戏中（{state.gameName || '全屏游戏'}）</strong>
+              {state.breakDeferredByGame ? ' · 提醒已暂缓至本局结束后' : ' · 对局期间不弹窗打扰'}
             </span>
           </div>
           {isDesktop && (
             <button
               className="md3-btn md3-btn-outlined"
-              style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+              style={{ height: 32, padding: '0 12px', fontSize: 12 }}
               onClick={() => onToggleGameMode(false)}
             >
               结束本局
@@ -108,23 +109,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       {/* 跨端无缝接力实时提示条 */}
       {recentHandoff && (
-        <div
-          className="md3-card-tertiary"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5, fontWeight: 500 }}>
-            <ArrowRightLeft size={18} />
-            <span>
-              <strong>无缝接力中：</strong>
-              已从「{recentHandoff.fromDeviceName}」无缝衔接至「{recentHandoff.toDeviceName}」
-              {recentHandoff.gapSec > 0 ? `（切换间隔 ${recentHandoff.gapSec} 秒，未中断用眼计时）` : '（双端协同计时，不重复叠加）'}
-            </span>
-          </div>
+        <div className="md3-card-tertiary" style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+          <ArrowRightLeft size={16} style={{ flexShrink: 0 }} />
+          <span>
+            已从 <strong>{recentHandoff.fromDeviceName}</strong> 无缝接力至{' '}
+            <strong>{recentHandoff.toDeviceName}</strong>
+            {recentHandoff.gapSec > 0 ? `（间隔 ${recentHandoff.gapSec}s）` : ''}
+          </span>
         </div>
       )}
 
-      {/* 主计时核心卡片 */}
-      <section className="md3-card-elevated">
+      {/* 主计时核心卡片（MD3 柔和渐变画布） */}
+      <section className="timer-hero-card">
         <div className="timer-hero">
           <TimerRing
             remainingMs={remainingMs}
@@ -135,11 +131,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             nextBreakIsLong={nextBreakIsLong}
           />
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
+          {/* 桌面端水平按钮组 */}
+          <div className="hero-actions-desktop">
             {!isResting ? (
               <button className="md3-btn md3-btn-filled" onClick={() => onAction('start_rest')}>
                 <Eye size={18} />
-                立即远眺 ({nextBreakIsLong ? `${Math.round(settings.longBreakSec / 60)}分` : `${settings.shortBreakSec}秒`})
+                立即远眺 ({restLabel})
               </button>
             ) : (
               <button className="md3-btn md3-btn-filled" onClick={() => onAction('complete_rest')}>
@@ -172,102 +169,135 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </button>
             )}
 
-            <button
-              className="md3-btn md3-btn-text"
-              onClick={() => onAction('reset')}
-              title="清空本轮累计用眼时间"
-            >
+            <button className="md3-btn md3-btn-text" onClick={() => onAction('reset')} title="重置本轮">
               <RotateCcw size={16} />
               重置
             </button>
           </div>
+
+          {/* 手机端大拇指人体工学按钮组：主大按钮 + 等宽三列次操作 */}
+          <div className="hero-actions-mobile">
+            {!isResting ? (
+              <button className="md3-btn md3-btn-filled md3-btn-lg" onClick={() => onAction('start_rest')}>
+                <Eye size={20} />
+                立即远眺 · {restLabel}
+              </button>
+            ) : (
+              <button className="md3-btn md3-btn-filled md3-btn-lg" onClick={() => onAction('complete_rest')}>
+                <CheckCircle2 size={20} />
+                提前完成休息
+              </button>
+            )}
+
+            <div className="mobile-secondary-row">
+              <button
+                className="md3-btn md3-btn-tonal md3-btn-compact"
+                onClick={() => onAction('snooze', 300)}
+              >
+                <Clock size={15} />
+                推迟 5m
+              </button>
+              <button
+                className="md3-btn md3-btn-surface md3-btn-compact"
+                onClick={() => onAction(isPaused ? 'resume' : 'pause')}
+              >
+                {isPaused ? <Play size={15} /> : <Pause size={15} />}
+                {isPaused ? '恢复' : '暂停'}
+              </button>
+              <button
+                className="md3-btn md3-btn-surface md3-btn-compact"
+                onClick={() => onAction('reset')}
+              >
+                <RotateCcw size={15} />
+                重置
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* 在线协同设备概览 */}
-      <section className="md3-card">
-        <div className="md3-card-header">
-          <div className="md3-card-title">
-            <ArrowRightLeft size={18} color="var(--md-primary)" />
-            多端接力状态
-          </div>
-          <button className="md3-btn md3-btn-text" style={{ height: 34, fontSize: 13 }} onClick={onOpenQr}>
-            <QrCode size={15} />
-            连接 Android 手机
-          </button>
-        </div>
-
-        {devices.length === 0 ? (
-          <div className="md3-muted">正在等待设备接入同步房间…</div>
-        ) : (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-            {devices.map((d) => {
-              const isSelf = d.deviceId === currentDeviceId;
-              const isPrimary = d.deviceId === state.primaryDeviceId;
-              return (
-                <div
-                  key={d.deviceId}
-                  className={`md3-chip ${d.isActive ? 'md3-chip-active' : ''}`}
-                  style={{ height: 38, padding: '0 14px', borderRadius: 14 }}
-                >
-                  <span className={`md3-dot ${d.isActive ? 'live' : d.connected ? 'warn' : ''}`} />
-                  <PlatformIcon platform={d.platform} size={15} />
-                  <span>
-                    {d.deviceName}
-                    {isSelf ? ' (本机)' : ''}
-                  </span>
-                  <span style={{ opacity: 0.72, fontSize: 11.5 }}>
-                    {d.isActive ? (isPrimary ? '· 活跃主端' : '· 活跃') : d.connected ? '· 空闲' : '· 离线'}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 今日护眼速览 3 指标卡片 */}
-      <section className="grid-3">
-        <div className="md3-card-tonal">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, opacity: 0.85 }}>
-            <Eye size={16} />
-            今日真实用眼（已去重）
+      {/* 今日速览 2 列 Bento 卡片（手机首屏一屏尽收眼底） */}
+      <section className="bento-2">
+        <div className="md3-card-primary-soft">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, opacity: 0.85, fontWeight: 600 }}>
+            <Eye size={15} />
+            今日真实用眼
           </div>
           <div className="metric-value" style={{ marginTop: 8 }}>
             {stats ? formatDurationZh(stats.today.deduplicatedActiveSec) : '0分钟'}
           </div>
-          <div style={{ fontSize: 12, opacity: 0.78, marginTop: 4 }}>
-            桌面 {stats ? formatDurationZh(stats.today.desktopActiveSec) : '0分'} · 手机{' '}
+          <div style={{ fontSize: 11.5, opacity: 0.78, marginTop: 4 }}>
+            PC {stats ? formatDurationZh(stats.today.desktopActiveSec) : '0分'} · 手机{' '}
             {stats ? formatDurationZh(stats.today.mobileActiveSec) : '0分'}
           </div>
         </div>
 
         <div className="md3-card">
-          <div className="md3-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <CheckCircle2 size={16} color="var(--md-primary)" />
-            今日护眼休息
+          <div className="md3-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <Flame size={15} color="var(--md-primary)" />
+            护眼达成与打卡
           </div>
           <div className="metric-value" style={{ marginTop: 8 }}>
             {stats ? stats.today.completedBreaks + stats.today.autoRestedBreaks : 0} 次
           </div>
-          <div className="md3-muted" style={{ marginTop: 4 }}>
-            7 日达成率 {stats ? stats.complianceRate : 100}%
-          </div>
-        </div>
-
-        <div className="md3-card">
-          <div className="md3-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Flame size={16} color="var(--md-tertiary)" />
-            连续护眼打卡
-          </div>
-          <div className="metric-value" style={{ marginTop: 8 }}>
-            {stats ? stats.streakDays : 1} 天
-          </div>
-          <div className="md3-muted" style={{ marginTop: 4 }}>
-            最长连续用眼 {stats ? formatDurationZh(stats.today.longestContinuousSec) : '0分钟'}
+          <div className="md3-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+            达成率 {stats ? stats.complianceRate : 100}% · 连续 {stats ? stats.streakDays : 1} 天
           </div>
         </div>
       </section>
+
+      {/* 横向滑动多端在线状态条 */}
+      {(devices.length > 0 || isDesktop) && (
+        <section className="md3-card" style={{ padding: '14px 16px' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 10,
+            }}
+          >
+            <span style={{ fontSize: 13.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <ArrowRightLeft size={15} color="var(--md-primary)" />
+              协同设备 ({devices.length})
+            </span>
+            {isDesktop && (
+              <button
+                className="md3-btn md3-btn-text"
+                style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                onClick={onOpenQr}
+              >
+                <QrCode size={14} />
+                配对手机
+              </button>
+            )}
+          </div>
+
+          {devices.length === 0 ? (
+            <div className="md3-muted">当前为单机模式，接入同一服务器后自动显示多端状态。</div>
+          ) : (
+            <div className="h-scroll-row">
+              {devices.map((d) => {
+                const isSelf = d.deviceId === currentDeviceId;
+                return (
+                  <div
+                    key={d.deviceId}
+                    className={`md3-chip ${d.isActive ? 'md3-chip-active' : ''}`}
+                    style={{ height: 34, padding: '0 12px', flexShrink: 0 }}
+                  >
+                    <span className={`md3-dot ${d.isActive ? 'live' : d.connected ? 'warn' : ''}`} />
+                    <PlatformIcon platform={d.platform} size={14} />
+                    <span>
+                      {d.deviceName}
+                      {isSelf ? '(本机)' : ''}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </>
   );
 };

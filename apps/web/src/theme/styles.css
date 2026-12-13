@@ -22,7 +22,8 @@ body,
   padding: 0;
   height: 100%;
   width: 100%;
-  font-family: 'Segoe UI Variable', 'Segoe UI', 'Roboto', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  overflow: hidden;
+  font-family: 'Segoe UI Variable', 'Roboto', 'HarmonyOS Sans SC', 'MiSans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   background-color: var(--md-surface);
   color: var(--md-on-surface);
   -webkit-font-smoothing: antialiased;
@@ -50,7 +51,8 @@ body.overlay-window .break-overlay-card {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -109,7 +111,7 @@ select {
 }
 
 .md3-rail-fab:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .md3-rail-nav {
@@ -128,19 +130,23 @@ select {
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  padding: 2px 0;
+  padding: 4px 0;
   color: var(--md-on-surface-variant);
-  width: 72px;
+  min-width: 68px;
   transition: color 180ms var(--md-ease);
 }
 
 .md3-nav-pill {
-  width: 56px;
+  width: 60px;
   height: 32px;
   border-radius: var(--md-radius-pill);
   display: grid;
   place-items: center;
-  transition: background-color 220ms var(--md-ease), transform 220ms var(--md-ease);
+  transition: background-color 220ms var(--md-ease), transform 180ms var(--md-ease);
+}
+
+.md3-nav-item:active .md3-nav-pill {
+  transform: scale(0.92);
 }
 
 .md3-nav-item:hover .md3-nav-pill {
@@ -163,7 +169,7 @@ select {
 }
 
 .md3-nav-item.active .md3-nav-label {
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .md3-main-col {
@@ -176,126 +182,204 @@ select {
 }
 
 .md3-topbar {
-  height: 64px;
+  height: 60px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
   background: var(--md-surface);
-  gap: 12px;
+  gap: 10px;
 }
 
-.md3-topbar-title {
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.2px;
+.md3-topbar-left {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+.md3-topbar-title {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .md3-topbar-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .md3-content {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 24px 32px;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 24px 32px;
 }
 
 .md3-container {
-  max-width: 960px;
+  max-width: 920px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
-/* Mobile Bottom NavigationBar */
+/* Mobile Bottom NavigationBar (MD3 Spec: 76-80dp height, tonal surface, 64x32 pill) */
 .md3-bottom-bar {
   display: none;
   flex-shrink: 0;
   height: calc(74px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
   background: var(--md-surface-container);
-  border-top: 1px solid var(--md-outline-variant);
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
   align-items: center;
   justify-content: space-around;
   user-select: none;
-}
-
-@media (max-width: 767px) {
-  .md3-rail {
-    display: none;
-  }
-  .md3-bottom-bar {
-    display: flex;
-  }
-  .md3-topbar {
-    padding: 0 16px;
-    height: 60px;
-  }
-  .md3-topbar-title {
-    font-size: 20px;
-  }
-  .md3-content {
-    padding: 4px 16px 24px;
-  }
 }
 
 /* ==================== MD3 Cards & Surfaces ==================== */
 .md3-card {
   background: var(--md-surface-container-low);
   border-radius: var(--md-radius-xl);
-  padding: 20px 22px;
+  padding: 18px 20px;
   transition: background-color 220ms var(--md-ease);
 }
 
 .md3-card-elevated {
   background: var(--md-surface-container-lowest);
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 48%, transparent);
   border-radius: var(--md-radius-xl);
-  padding: 24px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  padding: 22px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
 .md3-card-tonal {
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
   border-radius: var(--md-radius-xl);
-  padding: 18px 20px;
+  padding: 16px 18px;
+}
+
+.md3-card-primary-soft {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-radius: var(--md-radius-xl);
+  padding: 16px 18px;
 }
 
 .md3-card-tertiary {
   background: var(--md-tertiary-container);
   color: var(--md-on-tertiary-container);
   border-radius: var(--md-radius-lg);
-  padding: 14px 18px;
+  padding: 12px 16px;
 }
 
 .md3-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   margin-bottom: 14px;
 }
 
 .md3-card-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 15.5px;
+  font-weight: 700;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
+.md3-section-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--md-primary);
+  padding: 4px 6px 0;
+  text-transform: uppercase;
+}
+
 .md3-muted {
   color: var(--md-on-surface-variant);
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* ==================== Expressive Hero Canvas ==================== */
+.timer-hero-card {
+  background: radial-gradient(
+      circle at 50% 34%,
+      color-mix(in srgb, var(--md-primary-container) 42%, transparent) 0%,
+      transparent 66%
+    ),
+    var(--md-surface-container-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 42%, transparent);
+  border-radius: 32px;
+  padding: 24px 22px;
+}
+
+.timer-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.timer-ring-wrap {
+  position: relative;
+  width: 262px;
+  height: 262px;
+  display: grid;
+  place-items: center;
+}
+
+.timer-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 24px;
+}
+
+.timer-digits {
+  font-size: 56px;
+  line-height: 1.02;
+  font-weight: 700;
+  letter-spacing: -1.8px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Action Controls: Desktop inline wrap, Mobile ergonomic thumb layout */
+.hero-actions-desktop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.hero-actions-mobile {
+  display: none;
+  width: 100%;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
 }
 
 /* ==================== MD3 Buttons ==================== */
@@ -303,20 +387,20 @@ select {
   border: none;
   border-radius: var(--md-radius-pill);
   height: 44px;
-  padding: 0 22px;
+  padding: 0 20px;
   font-size: 14px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  transition: filter 150ms var(--md-ease), transform 140ms var(--md-ease), background-color 180ms var(--md-ease);
+  transition: filter 150ms var(--md-ease), transform 130ms var(--md-ease), background-color 180ms var(--md-ease);
   white-space: nowrap;
 }
 
 .md3-btn:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .md3-btn:disabled {
@@ -324,9 +408,25 @@ select {
   cursor: not-allowed;
 }
 
+.md3-btn-lg {
+  height: 52px;
+  font-size: 15.5px;
+  width: 100%;
+  border-radius: 20px;
+}
+
+.md3-btn-compact {
+  height: 44px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 16px;
+  width: 100%;
+}
+
 .md3-btn-filled {
   background: var(--md-primary);
   color: var(--md-on-primary);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--md-primary) 26%, transparent);
 }
 
 .md3-btn-filled:hover:not(:disabled) {
@@ -342,6 +442,11 @@ select {
   filter: brightness(0.96);
 }
 
+.md3-btn-surface {
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+}
+
 .md3-btn-outlined {
   background: transparent;
   color: var(--md-primary);
@@ -355,16 +460,11 @@ select {
 .md3-btn-text {
   background: transparent;
   color: var(--md-primary);
-  padding: 0 14px;
+  padding: 0 12px;
 }
 
 .md3-btn-text:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-primary) 8%, transparent);
-}
-
-.md3-btn-danger {
-  background: var(--md-error-container);
-  color: var(--md-on-error-container);
 }
 
 .md3-icon-btn {
@@ -389,14 +489,15 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  font-weight: 500;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
   background: var(--md-surface-container-high);
   color: var(--md-on-surface-variant);
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .md3-chip-active {
@@ -415,11 +516,12 @@ select {
   border-radius: 999px;
   background: var(--md-outline);
   display: inline-block;
+  flex-shrink: 0;
 }
 
 .md3-dot.live {
   background: #22c55e;
-  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.22);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.24);
   animation: md3-pulse 2s infinite;
 }
 
@@ -436,6 +538,46 @@ select {
   }
 }
 
+/* ==================== Horizontal Scroll & Bento Grids ==================== */
+.h-scroll-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.h-scroll-row::-webkit-scrollbar {
+  display: none;
+}
+
+.bento-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.metric-value {
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.6px;
+  line-height: 1.15;
+}
+
 /* ==================== MD3 Segmented Button ==================== */
 .md3-segmented {
   display: inline-flex;
@@ -448,16 +590,18 @@ select {
 .md3-segmented button {
   border: none;
   background: transparent;
-  padding: 8px 16px;
-  font-size: 13px;
+  padding: 7px 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--md-on-surface);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   border-right: 1px solid var(--md-outline);
   transition: background-color 180ms var(--md-ease);
+  white-space: nowrap;
 }
 
 .md3-segmented button:last-child {
@@ -467,7 +611,7 @@ select {
 .md3-segmented button.active {
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 /* ==================== MD3 Switch & Inputs ==================== */
@@ -510,13 +654,14 @@ select {
 
 .md3-input {
   width: 100%;
-  height: 46px;
+  height: 48px;
   padding: 0 14px;
-  border-radius: var(--md-radius-sm);
-  border: 1px solid var(--md-outline);
+  border-radius: 14px;
+  border: 1px solid var(--md-outline-variant);
   background: var(--md-surface-container-lowest);
   color: var(--md-on-surface);
   outline: none;
+  font-size: 14.5px;
   transition: border-color 160ms var(--md-ease), box-shadow 160ms var(--md-ease);
 }
 
@@ -532,74 +677,69 @@ select {
   height: 6px;
 }
 
-/* ==================== Timer Ring & Grids ==================== */
-.timer-hero {
+.setting-row {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 20px;
-  padding: 12px 0;
-}
-
-.timer-ring-wrap {
-  position: relative;
-  width: 268px;
-  height: 268px;
-  display: grid;
-  place-items: center;
-}
-
-.timer-ring-center {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  text-align: center;
-  padding: 24px;
-}
-
-.timer-digits {
-  font-size: 56px;
-  line-height: 1;
-  font-weight: 700;
-  letter-spacing: -1.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-content: space-between;
   gap: 14px;
+  padding: 13px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
 }
 
-@media (max-width: 767px) {
-  .grid-2,
-  .grid-3 {
-    grid-template-columns: 1fr;
-  }
-  .timer-ring-wrap {
-    width: 240px;
-    height: 240px;
-  }
-  .timer-digits {
-    font-size: 48px;
-  }
+.setting-row:first-of-type {
+  padding-top: 4px;
 }
 
-.metric-value {
-  font-size: 28px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.5px;
+.setting-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.swatch-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 18px;
+  border: 1.5px solid transparent;
+  background: var(--md-surface-container);
+  cursor: pointer;
+  text-align: left;
+  transition: all 160ms var(--md-ease);
+}
+
+.swatch-btn.active {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.swatch-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.theme-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background: var(--md-surface-container-high);
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 160ms var(--md-ease);
+}
+
+.theme-pill.active {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
 }
 
 /* ==================== Break Overlay (Full-screen MD3) ==================== */
@@ -610,42 +750,41 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: color-mix(in srgb, var(--md-surface) 84%, transparent);
+  padding: 20px;
+  background: color-mix(in srgb, var(--md-surface) 88%, transparent);
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
-  animation: md3-fade-in 320ms var(--md-ease);
+  animation: md3-fade-in 300ms var(--md-ease);
 }
 
 .break-overlay-card {
   width: 100%;
-  max-width: 520px;
+  max-width: 500px;
   border-radius: 32px;
   background: var(--md-surface-container-lowest);
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
-  padding: 36px 32px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 65%, transparent);
+  padding: 32px 26px;
   text-align: center;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 18px;
 }
 
 .breathing-orb {
-  width: 148px;
-  height: 148px;
+  width: 142px;
+  height: 142px;
   border-radius: 999px;
   background: radial-gradient(circle, var(--md-primary-container) 0%, color-mix(in srgb, var(--md-primary) 28%, transparent) 70%);
   display: grid;
   place-items: center;
-  position: relative;
   animation: md3-breathe 6s ease-in-out infinite;
 }
 
 .breathing-orb-inner {
-  width: 96px;
-  height: 96px;
+  width: 92px;
+  height: 92px;
   border-radius: 999px;
   background: var(--md-primary);
   color: var(--md-on-primary);
@@ -653,7 +792,7 @@ select {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 32px;
+  font-size: 30px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -686,7 +825,7 @@ select {
   background: rgba(0, 0, 0, 0.45);
   display: grid;
   place-items: center;
-  padding: 20px;
+  padding: 18px;
   animation: md3-fade-in 180ms var(--md-ease);
 }
 
@@ -695,49 +834,101 @@ select {
   max-width: 440px;
   background: var(--md-surface-container-high);
   border-radius: 28px;
-  padding: 26px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
 }
 
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
-}
+/* ==================== Mobile Native Breakpoint (< 768px) ==================== */
+@media (max-width: 767px) {
+  .md3-rail {
+    display: none;
+  }
 
-.setting-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
-}
+  .md3-bottom-bar {
+    display: flex;
+  }
 
-.swatch-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 16px;
-  border: 2px solid transparent;
-  background: var(--md-surface-container);
-  cursor: pointer;
-  text-align: left;
-  transition: all 160ms var(--md-ease);
-}
+  .md3-topbar {
+    height: 54px;
+    padding: 0 16px;
+  }
 
-.swatch-btn.active {
-  border-color: var(--md-primary);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-}
+  .md3-topbar-title {
+    font-size: 20px;
+  }
 
-.swatch-circle {
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  flex-shrink: 0;
+  .md3-content {
+    padding: 4px 14px 20px;
+  }
+
+  .md3-container {
+    gap: 12px;
+  }
+
+  .md3-card,
+  .md3-card-elevated {
+    border-radius: 24px;
+    padding: 16px;
+  }
+
+  .md3-card-tonal,
+  .md3-card-primary-soft {
+    border-radius: 22px;
+    padding: 14px 16px;
+  }
+
+  .timer-hero-card {
+    border-radius: 28px;
+    padding: 18px 16px 16px;
+  }
+
+  .timer-hero {
+    gap: 14px;
+  }
+
+  .timer-ring-wrap {
+    width: 224px;
+    height: 224px;
+  }
+
+  .timer-digits {
+    font-size: 46px;
+  }
+
+  .hero-actions-desktop {
+    display: none;
+  }
+
+  .hero-actions-mobile {
+    display: flex;
+  }
+
+  .grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .metric-value {
+    font-size: 22px;
+  }
+
+  .setting-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .md3-segmented {
+    width: 100%;
+  }
+
+  .md3-segmented button {
+    flex: 1;
+    padding: 8px 8px;
+  }
 }
