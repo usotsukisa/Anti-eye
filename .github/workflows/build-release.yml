@@ -54,11 +54,12 @@ jobs:
           ANDROID_VERSION_NAME: 1.3.${{ github.run_number }}
         run: node apps/android-native/patch-android-project.mjs
       - name: Decode fixed Android Release Keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > apps/web/android/app/anti-eye-release.jks
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > apps/web/android/app/anti-eye-release.jks
+          fi
       - name: Compile Signed Release Android APK
         working-directory: apps/web/android
         env:
