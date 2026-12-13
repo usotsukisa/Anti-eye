@@ -58,6 +58,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
   const [serverUrl, setServerUrl] = useState(config.serverUrl);
   const [syncKey, setSyncKey] = useState(config.syncKey);
   const [savedToast, setSavedToast] = useState(false);
+  const [scanHint, setScanHint] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [guardHealth, setGuardHealth] = useState<AndroidGuardHealth | null>(null);
 
@@ -112,15 +113,44 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
   };
 
   const handleQuickPaste = async () => {
+    setScanHint(null);
     try {
       const text = await navigator.clipboard.readText();
       const parsed = parsePairingUrl(text);
       if (parsed) {
         applyAndSave(parsed.serverUrl, parsed.syncKey || syncKey);
+      } else {
+        setScanHint('剪贴板中未识别到 Anti-Eye 配对链接');
       }
     } catch {
-      // ignore
+      setScanHint('无法读取剪贴板，请直接粘贴到下方输入框');
     }
+  };
+
+  const handleOpenScanner = async () => {
+    setScanHint(null);
+    const nativeScanner = window.Capacitor?.Plugins?.EyeGuard?.scanQrCode;
+    if (isNativeAndroid && typeof nativeScanner === 'function') {
+      try {
+        const res = await Promise.resolve(nativeScanner());
+        if (res?.denied) {
+          setScanHint('未获得相机权限，请在系统应用权限中开启相机后再试');
+          return;
+        }
+        if (res?.rawValue) {
+          const parsed = parsePairingUrl(res.rawValue);
+          if (parsed) {
+            applyAndSave(parsed.serverUrl, parsed.syncKey || syncKey);
+          } else {
+            setScanHint('识别到的二维码不是 Anti-Eye 配对链接');
+          }
+        }
+        return;
+      } catch {
+        setScanHint('原生扫码启动失败，已切换备用模式');
+      }
+    }
+    setScannerOpen(true);
   };
 
   return (
@@ -199,7 +229,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
           </div>
 
           <div className="bento-2">
-            <button className="md3-btn md3-btn-filled md3-btn-compact" onClick={() => setScannerOpen(true)}>
+            <button className="md3-btn md3-btn-filled md3-btn-compact" onClick={handleOpenScanner}>
               <Camera size={16} />
               扫电脑二维码
             </button>
@@ -208,6 +238,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
               粘贴配对链接
             </button>
           </div>
+          {scanHint && (
+            <div style={{ fontSize: 12.5, opacity: 0.9, paddingTop: 2 }}>{scanHint}</div>
+          )}
         </section>
       )}
 

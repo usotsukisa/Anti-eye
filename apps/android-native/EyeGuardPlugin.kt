@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.result.ActivityResult
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -18,9 +19,12 @@ import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import com.journeyapps.barcodescanner.ScanIntentResult
+import com.journeyapps.barcodescanner.ScanOptions
 
 @CapacitorPlugin(
     name = "EyeGuard",
@@ -108,6 +112,54 @@ class EyeGuardPlugin : Plugin() {
     private fun onCameraPermissionResult(call: PluginCall) {
         val granted = getPermissionState("camera") == PermissionState.GRANTED
         call.resolve(JSObject().put("granted", granted))
+    }
+
+    /**
+     * 原生 Android 全屏扫码（基于 ZXing，无需 GMS、不依赖 WebView getUserMedia）
+     */
+    @PluginMethod
+    fun scanQrCode(call: PluginCall) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            requestPermissionForAlias("camera", call, "onCameraPermissionForScan")
+            return
+        }
+        launchNativeQrScanner(call)
+    }
+
+    @PermissionCallback
+    private fun onCameraPermissionForScan(call: PluginCall) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            call.resolve(JSObject().put("denied", true))
+            return
+        }
+        launchNativeQrScanner(call)
+    }
+
+    private fun launchNativeQrScanner(call: PluginCall) {
+        try {
+            val options = ScanOptions().apply {
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("请将电脑端 Anti-Eye 配对二维码放入取景框内")
+                setBeepEnabled(false)
+                setOrientationLocked(false)
+            }
+            val intent = options.createScanIntent(context)
+            startActivityForResult(call, intent, "onScanQrResult")
+        } catch (e: Exception) {
+            call.reject("启动原生扫码失败: ${e.message}")
+        }
+    }
+
+    @ActivityCallback
+    private fun onScanQrResult(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val parsed = ScanIntentResult.parseActivityResult(result.resultCode, result.data)
+        val raw = parsed?.contents ?: result.data?.getStringExtra("SCAN_RESULT")
+        if (!raw.isNullOrBlank()) {
+            call.resolve(JSObject().put("rawValue", raw))
+        } else {
+            call.resolve(JSObject().put("cancelled", true))
+        }
     }
 
     @PluginMethod

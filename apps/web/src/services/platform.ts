@@ -64,6 +64,7 @@ export interface CapacitorEyeGuardPlugin {
   stopMonitoring: () => Promise<void>;
   getGuardHealth?: () => Promise<AndroidGuardHealth>;
   requestCameraPermission?: () => Promise<{ granted: boolean }>;
+  scanQrCode?: () => Promise<{ rawValue?: string; cancelled?: boolean; denied?: boolean }>;
   openBatterySettings?: () => Promise<void>;
   openNotificationSettings?: () => Promise<void>;
   notifyBreak: (opts: { title: string; body: string }) => Promise<void>;

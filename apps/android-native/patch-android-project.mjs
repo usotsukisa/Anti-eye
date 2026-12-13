@@ -62,7 +62,7 @@ if (!gradle.includes('compileOptions')) {
 if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
   gradle = gradle.replace(
     'dependencies {',
-    'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"',
+    'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"\n    implementation "com.journeyapps:zxing-android-embedded:4.3.0"',
   );
 }
 fs.writeFileSync(appBuildGradle, gradle, 'utf8');
