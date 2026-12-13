@@ -116,6 +116,44 @@ describe('Anti-Eye Sync Server Integration', () => {
       assert.equal(statsRes.status, 200);
       const statsJson = (await statsRes.json()) as { last7Days: unknown[] };
       assert.equal(statsJson.last7Days.length, 7);
+
+      // 5. 模拟 Android 外出离线记录用眼片段与休息事件，回家连 Wi-Fi 批量补传合并
+      const now = Date.now();
+      const batchRes = await fetch(`${baseUrl}/api/v1/sync/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-sync-key': 'test-room-123' },
+        body: JSON.stringify({
+          segments: [
+            {
+              id: 'and_seg_trip_1',
+              deviceId: 'and-1',
+              platform: 'android',
+              startedAtMs: now - 15 * 60_000,
+              endedAtMs: now - 5 * 60_000, // 外出看手机 10 分钟
+              source: 'offline_sync',
+            },
+          ],
+          events: [
+            {
+              eventId: 'and_off_break_1',
+              type: 'break.action',
+              deviceId: 'and-1',
+              platform: 'android',
+              action: 'complete_rest',
+              clientTsMs: now - 4 * 60_000,
+            },
+          ],
+        }),
+      });
+      assert.equal(batchRes.status, 200);
+
+      const afterBatchStats = (await (
+        await fetch(`${baseUrl}/api/v1/stats/summary`, {
+          headers: { 'x-sync-key': 'test-room-123' },
+        })
+      ).json()) as { today: { mobileActiveSec: number; completedBreaks: number } };
+      assert.ok(afterBatchStats.today.mobileActiveSec >= 600);
+      assert.ok(afterBatchStats.today.completedBreaks >= 1);
     } finally {
       pcWs.close();
       phoneWs.close();

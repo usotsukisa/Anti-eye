@@ -12,10 +12,12 @@
   },
   "dependencies": {
     "@anti-eye/server": "*",
-    "@anti-eye/shared": "*"
+    "@anti-eye/shared": "*",
+    "ws": "^8.18.1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
+    "@types/ws": "^8.18.0",
     "electron": "35.7.5",
     "electron-builder": "^26.0.12"
   },

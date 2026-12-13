@@ -13,6 +13,8 @@ interface SettingsPageProps {
   isDesktop: boolean;
   autoLaunch: boolean;
   onToggleAutoLaunch: (enabled: boolean) => void;
+  trayLowMemoryMode: boolean;
+  onToggleTrayLowMemory: (enabled: boolean) => void;
 }
 
 const PRESETS: Array<{ label: string; desc: string; patch: Partial<UserSettings> }> = [
@@ -48,6 +50,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   isDesktop,
   autoLaunch,
   onToggleAutoLaunch,
+  trayLowMemoryMode,
+  onToggleTrayLowMemory,
 }) => {
   const [gameListText, setGameListText] = useState(() => (settings.gameProcesses || []).join(', '));
 
@@ -279,21 +283,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
 
         {isElectron && (
-          <div className="setting-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Monitor size={18} color="var(--md-on-surface-variant)" />
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>Windows 开机自动启动</div>
-                <div className="md3-muted">开机静默驻留系统托盘</div>
+          <>
+            <div className="setting-row">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Monitor size={18} color="var(--md-on-surface-variant)" />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>Windows 开机自动启动</div>
+                  <div className="md3-muted">开机静默驻留系统托盘</div>
+                </div>
               </div>
+              <button
+                role="switch"
+                aria-checked={autoLaunch}
+                className={`md3-switch ${autoLaunch ? 'checked' : ''}`}
+                onClick={() => onToggleAutoLaunch(!autoLaunch)}
+              />
             </div>
-            <button
-              role="switch"
-              aria-checked={autoLaunch}
-              className={`md3-switch ${autoLaunch ? 'checked' : ''}`}
-              onClick={() => onToggleAutoLaunch(!autoLaunch)}
-            />
-          </div>
+
+            <div className="setting-row">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Shield size={18} color="var(--md-primary)" />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>托盘极简省内存模式（推荐）</div>
+                  <div className="md3-muted">
+                    关闭窗口进入托盘后彻底释放界面渲染进程，后台内存从 ~130MB 降至 ~50MB，点击托盘随时秒开
+                  </div>
+                </div>
+              </div>
+              <button
+                role="switch"
+                aria-checked={trayLowMemoryMode}
+                className={`md3-switch ${trayLowMemoryMode ? 'checked' : ''}`}
+                onClick={() => onToggleTrayLowMemory(!trayLowMemoryMode)}
+              />
+            </div>
+          </>
         )}
       </section>
 

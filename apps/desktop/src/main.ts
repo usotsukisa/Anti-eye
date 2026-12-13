@@ -12,6 +12,7 @@ import {
   screen,
 } from 'electron';
 import { GameStateEvent, WindowsGameDetector } from './gameDetector';
+import { DesktopSyncIdentity, DesktopTrayDaemon } from './trayDaemon';
 import { createTrayIcon } from './trayIcon';
 
 interface ServerHandleLike {
@@ -37,7 +38,52 @@ let idlePollTimer: NodeJS.Timeout | null = null;
 let currentTrayPhase = 'ACTIVE';
 let gameDetector: WindowsGameDetector | null = null;
 let isCurrentlyInGame = false;
+let currentGameName: string | null = null;
 let rebuildTrayMenuFn: ((statusLine?: string) => void) | null = null;
+
+// 托盘极简省内存模式配置与主进程轻量守护
+let trayLowMemoryMode = true;
+let desktopIdentity: DesktopSyncIdentity = {
+  deviceId: 'win-desktop-default',
+  deviceName: 'Windows 电脑',
+  serverUrl: `http://127.0.0.1:${DEFAULT_PORT}`,
+  syncKey: 'my-anti-eye-room',
+};
+let trayDaemon: DesktopTrayDaemon | null = null;
+
+function getPrefsPath(): string {
+  return path.join(app.getPath('userData'), 'desktop-prefs.json');
+}
+
+function loadDesktopPrefs(): void {
+  try {
+    const p = getPrefsPath();
+    if (!fs.existsSync(p)) return;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+      trayLowMemoryMode?: boolean;
+      identity?: Partial<DesktopSyncIdentity>;
+    };
+    if (typeof raw.trayLowMemoryMode === 'boolean') {
+      trayLowMemoryMode = raw.trayLowMemoryMode;
+    }
+    if (raw.identity) {
+      desktopIdentity = { ...desktopIdentity, ...raw.identity };
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function saveDesktopPrefs(): void {
+  try {
+    fs.writeFileSync(
+      getPrefsPath(),
+      JSON.stringify({ trayLowMemoryMode, identity: desktopIdentity }, null, 2),
+    );
+  } catch {
+    // ignore
+  }
+}
 
 // 使用原生动态 import() 加载 ESM 同步服务包，避开 TS CommonJS 改写
 const dynamicImport = new Function('specifier', 'return import(specifier)') as <T>(
@@ -94,6 +140,97 @@ function sendActivityToMain(isActive: boolean, lastInputAtMs: number, reason: st
       lastInputAtMs,
       reason,
     });
+  } else if (trayDaemon) {
+    trayDaemon.reportActivity(isActive, lastInputAtMs);
+  }
+}
+
+function dispatchBreakAction(action: string, snoozeSec?: number): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('anti-eye:tray-action', { action, snoozeSec });
+  } else if (trayDaemon) {
+    trayDaemon.sendBreakAction(action, snoozeSec);
+  }
+}
+
+function applyTrayVisual(payload: {
+  phase: string;
+  label: string;
+  remainingText: string;
+  inGame?: boolean;
+}): void {
+  if (!tray) return;
+  const iconPhase = payload.inGame ? 'IN_GAME' : payload.phase;
+  const memTag = mainWindow ? '' : ' · 省内存守护';
+  tray.setToolTip(
+    payload.inGame
+      ? `Anti-Eye · 🎮 游戏防打扰中（局后提醒）${memTag}`
+      : `Anti-Eye · ${payload.label} · ${payload.remainingText}${memTag}`,
+  );
+  if (iconPhase !== currentTrayPhase) {
+    currentTrayPhase = iconPhase;
+    tray.setImage(createTrayIcon(iconPhase));
+    rebuildTrayMenuFn?.(
+      payload.inGame
+        ? '🎮 游戏防打扰中（本局结束后提醒）'
+        : `${payload.label} (${payload.remainingText})`,
+    );
+  }
+}
+
+function ensureTrayDaemon(): DesktopTrayDaemon {
+  if (!trayDaemon) {
+    trayDaemon = new DesktopTrayDaemon(desktopIdentity, {
+      onTrayUpdate: (p) => applyTrayVisual(p),
+      onBreakTrigger: (p) => {
+        if (isCurrentlyInGame) return;
+        const isLong = p.breakType === 'long';
+        const title = p.afterGame
+          ? '🎮 刚打完一局游戏，该护眼休息啦！'
+          : isLong
+            ? '该长休息一下啦！'
+            : '20-20-20 护眼时间到！';
+        const body = `请点击「开始远眺」，放松双眼 ${isLong ? `${Math.round(p.durationSec / 60)} 分钟` : `${p.durationSec} 秒`}。`;
+        showWindowsBreakNotification(title, body);
+        showMultiMonitorOverlays({
+          phase: p.phase,
+          breakType: p.breakType,
+          reminderMode: p.reminderMode,
+          afterGame: p.afterGame,
+          serverUrl: p.serverUrl,
+          syncKey: p.syncKey,
+        });
+      },
+      onHideOverlay: () => hideMultiMonitorOverlays(),
+      onSettingsSynced: (s) => {
+        if (typeof s.idleDetectSec === 'number') {
+          idleThresholdSec = Math.max(15, Math.min(600, s.idleDetectSec));
+        }
+        if (typeof s.gameModeAutoDetect === 'boolean') {
+          gameDetector?.updateConfig({
+            autoDetect: s.gameModeAutoDetect,
+            resumeDelaySec: s.gameResumeDelaySec ?? 3,
+            gameProcesses: s.gameProcesses ?? [],
+          });
+        }
+      },
+    });
+  } else {
+    trayDaemon.updateIdentity(desktopIdentity);
+  }
+  return trayDaemon;
+}
+
+function openOrFocusMainWindow(): void {
+  if (trayDaemon) {
+    trayDaemon.stop();
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  } else {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
   }
 }
 
@@ -185,8 +322,18 @@ function createMainWindow(): void {
 
   mainWindow.on('close', (e) => {
     if (!isQuitting) {
-      e.preventDefault();
-      mainWindow?.hide();
+      if (trayLowMemoryMode) {
+        // 托盘极简省内存模式：彻底释放 Chromium 渲染窗口进程，切由主进程轻量 Daemon 接管守护
+        const closingWin = mainWindow;
+        mainWindow = null;
+        if (closingWin && !closingWin.isDestroyed()) {
+          closingWin.destroy();
+        }
+        ensureTrayDaemon().start(isDesktopActive, isCurrentlyInGame, currentGameName);
+      } else {
+        e.preventDefault();
+        mainWindow?.hide();
+      }
     }
   });
 }
@@ -201,26 +348,20 @@ function createTray(): void {
       { type: 'separator' },
       {
         label: '打开 Anti-Eye 主界面',
-        click: () => {
-          mainWindow?.show();
-          mainWindow?.focus();
-        },
+        click: () => openOrFocusMainWindow(),
       },
       {
         label: '立即远眺休息',
-        click: () => mainWindow?.webContents.send('anti-eye:tray-action', { action: 'start_rest' }),
+        click: () => dispatchBreakAction('start_rest'),
       },
       {
         label: '推迟 5 分钟',
-        click: () =>
-          mainWindow?.webContents.send('anti-eye:tray-action', { action: 'snooze', snoozeSec: 300 }),
+        click: () => dispatchBreakAction('snooze', 300),
       },
       {
         label: '暂停 / 恢复计时',
         click: () =>
-          mainWindow?.webContents.send('anti-eye:tray-action', {
-            action: currentTrayPhase === 'PAUSED' ? 'resume' : 'pause',
-          }),
+          dispatchBreakAction(currentTrayPhase === 'PAUSED' ? 'resume' : 'pause'),
       },
       {
         label: gameDetector?.isManualOverride()
@@ -248,31 +389,13 @@ function createTray(): void {
   rebuildMenu();
 
   tray.on('click', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isVisible()) {
-      mainWindow.focus();
-    } else {
-      mainWindow.show();
-    }
+    openOrFocusMainWindow();
   });
 
   ipcMain.on(
     'anti-eye:tray-status',
     (_e, payload: { phase: string; label: string; remainingText: string; inGame?: boolean }) => {
-      if (!tray) return;
-      const iconPhase = payload.inGame ? 'IN_GAME' : payload.phase;
-      tray.setToolTip(
-        payload.inGame
-          ? `Anti-Eye · 🎮 游戏防打扰中（局后提醒）`
-          : `Anti-Eye · ${payload.label} · ${payload.remainingText}`,
-      );
-      if (iconPhase !== currentTrayPhase) {
-        currentTrayPhase = iconPhase;
-        tray.setImage(createTrayIcon(iconPhase));
-        rebuildMenu(
-          payload.inGame ? '🎮 游戏防打扰中（本局结束后提醒）' : `${payload.label} (${payload.remainingText})`,
-        );
-      }
+      applyTrayVisual(payload);
     },
   );
 }
@@ -400,12 +523,32 @@ function registerIpcHandlers(): void {
       lanUrls,
       port: embeddedServer?.port ?? DEFAULT_PORT,
       autoLaunch: Boolean(loginSettings.openAtLogin),
+      trayLowMemoryMode,
     };
   });
 
   ipcMain.handle('anti-eye:set-auto-launch', (_e, enabled: boolean) => {
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
     return Boolean(app.getLoginItemSettings().openAtLogin);
+  });
+
+  ipcMain.handle('anti-eye:set-tray-low-memory', (_e, enabled: boolean) => {
+    trayLowMemoryMode = Boolean(enabled);
+    saveDesktopPrefs();
+    return trayLowMemoryMode;
+  });
+
+  ipcMain.handle('anti-eye:sync-desktop-config', (_e, cfg: DesktopSyncIdentity) => {
+    if (cfg?.deviceId) {
+      desktopIdentity = {
+        deviceId: cfg.deviceId,
+        deviceName: cfg.deviceName || 'Windows 电脑',
+        serverUrl: cfg.serverUrl || serverUrl,
+        syncKey: cfg.syncKey || 'my-anti-eye-room',
+      };
+      trayDaemon?.updateIdentity(desktopIdentity);
+      saveDesktopPrefs();
+    }
   });
 
   ipcMain.handle('anti-eye:set-idle-threshold', (_e, idleSec: number) => {
@@ -454,9 +597,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on('anti-eye:overlay-action', (_e, payload: { action: string; snoozeSec?: number }) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('anti-eye:tray-action', payload);
-    }
+    dispatchBreakAction(payload.action, payload.snoozeSec);
   });
 }
 
@@ -469,15 +610,15 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (!mainWindow.isVisible()) mainWindow.show();
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    openOrFocusMainWindow();
   });
 
   app.whenReady().then(async () => {
+    loadDesktopPrefs();
     await bootEmbeddedServer();
+    if (!desktopIdentity.serverUrl || desktopIdentity.serverUrl.startsWith('http://127.0.0.1')) {
+      desktopIdentity.serverUrl = serverUrl;
+    }
     registerIpcHandlers();
     createTray();
     createMainWindow();
@@ -487,11 +628,14 @@ if (!gotLock) {
       { autoDetect: true, resumeDelaySec: 3, gameProcesses: [] },
       (ev: GameStateEvent) => {
         isCurrentlyInGame = ev.inGame;
+        currentGameName = ev.gameName;
         if (ev.inGame) {
           hideMultiMonitorOverlays();
         }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('anti-eye:game-state-change', ev);
+        } else if (trayDaemon) {
+          trayDaemon.reportGameState(ev.inGame, ev.gameName);
         }
         rebuildTrayMenuFn?.();
       },
@@ -502,6 +646,7 @@ if (!gotLock) {
   app.on('before-quit', async () => {
     isQuitting = true;
     if (idlePollTimer) clearInterval(idlePollTimer);
+    trayDaemon?.stop();
     gameDetector?.stop();
     hideMultiMonitorOverlays();
     if (embeddedServer) {

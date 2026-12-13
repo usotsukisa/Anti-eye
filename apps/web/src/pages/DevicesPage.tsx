@@ -1,17 +1,29 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BatteryCharging,
+  BellRing,
+  Camera,
   Check,
+  CheckCircle2,
+  ClipboardPaste,
+  CloudUpload,
   Laptop,
   Link2,
   QrCode,
   RefreshCw,
   Server,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Wifi,
 } from 'lucide-react';
 import type { DevicePresence } from '@anti-eye/shared';
-import type { LocalClientConfig } from '../services/platform';
+import { QRScannerModal, parsePairingUrl } from '../components/QRScannerModal';
+import {
+  AndroidGuardHealth,
+  LocalClientConfig,
+  isCapacitorNative,
+} from '../services/platform';
 import type { ConnectionStatus } from '../services/syncClient';
 import { PlatformIcon } from './DashboardPage';
 
@@ -46,22 +58,74 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
   const [serverUrl, setServerUrl] = useState(config.serverUrl);
   const [syncKey, setSyncKey] = useState(config.syncKey);
   const [savedToast, setSavedToast] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [guardHealth, setGuardHealth] = useState<AndroidGuardHealth | null>(null);
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
+  const isNativeAndroid = isCapacitorNative();
+
+  const refreshHealth = useCallback(() => {
+    const plugin = window.Capacitor?.Plugins?.EyeGuard;
+    if (!plugin?.getGuardHealth) return;
+    Promise.resolve(plugin.getGuardHealth())
+      .then((res) => {
+        if (res) setGuardHealth(res);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setServerUrl(config.serverUrl);
+    setSyncKey(config.syncKey);
+    setDeviceName(config.deviceName);
+  }, [config.serverUrl, config.syncKey, config.deviceName]);
+
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    refreshHealth();
+    const onFocus = () => refreshHealth();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [isNativeAndroid, refreshHealth, connectionStatus]);
+
+  const applyAndSave = (nextServer: string, nextKey: string, nextName = deviceName) => {
+    const cleanedServer = nextServer.trim().replace(/\/+$/, '');
+    const cleanedKey = nextKey.trim() || 'my-anti-eye-room';
+    setServerUrl(cleanedServer);
+    setSyncKey(cleanedKey);
     onSaveConfig({
       ...config,
-      deviceName: deviceName.trim() || config.deviceName,
-      serverUrl: serverUrl.trim().replace(/\/+$/, ''),
-      syncKey: syncKey.trim() || 'my-anti-eye-room',
+      deviceName: nextName.trim() || config.deviceName,
+      serverUrl: cleanedServer,
+      syncKey: cleanedKey,
     });
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2000);
   };
 
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyAndSave(serverUrl, syncKey, deviceName);
+  };
+
+  const handleQuickPaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const parsed = parsePairingUrl(text);
+      if (parsed) {
+        applyAndSave(parsed.serverUrl, parsed.syncKey || syncKey);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <>
-      {/* 桌面端显示“手机扫码配对”横幅；手机端显示“连接状态摘要” */}
+      {/* 桌面端显示“手机扫码配对”横幅；手机端显示“扫码配对 + 连接状态” */}
       {isDesktop ? (
         <section
           className="md3-card-tonal"
@@ -91,7 +155,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
             <div>
               <div style={{ fontWeight: 700, fontSize: 15.5 }}>把 Android 手机接入无缝护眼接力</div>
               <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 2 }}>
-                手机端输入下方局域网地址或扫码即可与本机实时接力。
+                手机端点击「扫电脑二维码」或输入下方局域网地址即可实时接力。
               </div>
             </div>
           </div>
@@ -103,38 +167,134 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
       ) : (
         <section
           className={connectionStatus === 'connected' ? 'md3-card-primary-soft' : 'md3-card-tonal'}
-          style={{ display: 'flex', alignItems: 'center', gap: 12 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
         >
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 14,
-              background: 'var(--md-primary)',
-              color: 'var(--md-on-primary)',
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Laptop size={22} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                background: 'var(--md-primary)',
+                color: 'var(--md-on-primary)',
+                display: 'grid',
+                placeItems: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Laptop size={22} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 15 }}>
+                {connectionStatus === 'connected'
+                  ? '已与 Windows 电脑实时同步'
+                  : '扫码连接 Windows 电脑'}
+              </div>
+              <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 2 }}>
+                {connectionStatus === 'connected'
+                  ? `延迟 ${rttMs ?? 0}ms · 出门自动离线守护，回家连 Wi-Fi 自动补传`
+                  : '点击扫码对准电脑端二维码，2 秒完成配置，无需手打 IP。'}
+              </div>
+            </div>
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>
-              {connectionStatus === 'connected'
-                ? '已与 Windows 电脑实时同步'
-                : '连接 Windows 电脑开启无缝接力'}
-            </div>
-            <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 2 }}>
-              {connectionStatus === 'connected'
-                ? `延迟 ${rttMs ?? 0}ms · 离开电脑刷手机将自动接续倒计时`
-                : '在电脑端「连接」页查看局域网地址，填入下方保存即可。'}
-            </div>
+
+          <div className="bento-2">
+            <button className="md3-btn md3-btn-filled md3-btn-compact" onClick={() => setScannerOpen(true)}>
+              <Camera size={16} />
+              扫电脑二维码
+            </button>
+            <button className="md3-btn md3-btn-surface md3-btn-compact" onClick={handleQuickPaste}>
+              <ClipboardPaste size={16} />
+              粘贴配对链接
+            </button>
           </div>
         </section>
       )}
 
-      {/* 手机端把“连接配置”前置在最上方，方便直接操作 */}
+      {/* Android 原生后台保活体检 & 外出离线补传状态卡 */}
+      {isNativeAndroid && guardHealth && (
+        <section className="md3-card-elevated">
+          <div className="md3-card-header" style={{ marginBottom: 8 }}>
+            <div className="md3-card-title">
+              <ShieldCheck size={18} color="var(--md-primary)" />
+              Android 后台保活与离线体检
+            </div>
+            <button
+              className="md3-icon-btn"
+              style={{ width: 32, height: 32 }}
+              onClick={refreshHealth}
+              title="重新检测"
+            >
+              <RefreshCw size={15} />
+            </button>
+          </div>
+
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BellRing size={17} color="var(--md-primary)" />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>通知与悬浮强提醒</div>
+                <div className="md3-muted">刷其他 App 时弹出 20-20-20 护眼提醒</div>
+              </div>
+            </div>
+            {guardHealth.notificationsGranted ? (
+              <span className="md3-chip md3-chip-active">
+                <CheckCircle2 size={13} /> 已开启
+              </span>
+            ) : (
+              <button
+                className="md3-btn md3-btn-filled"
+                style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+                onClick={() => window.Capacitor?.Plugins?.EyeGuard?.openNotificationSettings?.()}
+              >
+                去开启
+              </button>
+            )}
+          </div>
+
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BatteryCharging size={17} color="var(--md-primary)" />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>电池优化（防杀后台）</div>
+                <div className="md3-muted">设为无限制，息屏零耗电且不被系统清理</div>
+              </div>
+            </div>
+            {guardHealth.ignoringBatteryOptimizations ? (
+              <span className="md3-chip md3-chip-active">
+                <CheckCircle2 size={13} /> 无限制
+              </span>
+            ) : (
+              <button
+                className="md3-btn md3-btn-tonal"
+                style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+                onClick={() => window.Capacitor?.Plugins?.EyeGuard?.openBatterySettings?.()}
+              >
+                去设置
+              </button>
+            )}
+          </div>
+
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <CloudUpload size={17} color="var(--md-tertiary)" />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>外出离线缓存队列</div>
+                <div className="md3-muted">
+                  外出期间独立守护记录，回家连上 Wi-Fi 自动补传合并
+                </div>
+              </div>
+            </div>
+            <span className="md3-chip">
+              {guardHealth.pendingSegments + guardHealth.pendingEvents === 0
+                ? '已全部同步'
+                : `待补传 ${guardHealth.pendingSegments + guardHealth.pendingEvents} 条`}
+            </span>
+          </div>
+        </section>
+      )}
+
+      {/* 同步服务器配置 */}
       <section className="md3-card-elevated">
         <div className="md3-card-header">
           <div className="md3-card-title">
@@ -288,6 +448,14 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
           </div>
         )}
       </section>
+
+      <QRScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={({ serverUrl: scannedUrl, syncKey: scannedKey }) => {
+          applyAndSave(scannedUrl, scannedKey);
+        }}
+      />
     </>
   );
 };

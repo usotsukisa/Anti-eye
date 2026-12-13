@@ -11,6 +11,13 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   platform: platformMap[process.platform] || 'windows',
   getServerInfo: () => ipcRenderer.invoke('anti-eye:get-server-info'),
   setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
+  setTrayLowMemoryMode: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-tray-low-memory', enabled),
+  syncDesktopConfig: (cfg: {
+    deviceId: string;
+    deviceName: string;
+    serverUrl: string;
+    syncKey: string;
+  }) => ipcRenderer.invoke('anti-eye:sync-desktop-config', cfg),
   setIdleThreshold: (idleSec: number) => ipcRenderer.invoke('anti-eye:set-idle-threshold', idleSec),
   setGameDetectorConfig: (cfg: { autoDetect: boolean; resumeDelaySec: number; gameProcesses: string[] }) =>
     ipcRenderer.invoke('anti-eye:set-game-config', cfg),

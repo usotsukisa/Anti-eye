@@ -19,6 +19,16 @@ import {
 import type { LocalClientConfig } from './platform';
 
 const OFFLINE_QUEUE_KEY = 'anti_eye_offline_queue_v1';
+const OFFLINE_SEGMENTS_KEY = 'anti_eye_offline_segments_v1';
+
+interface OfflineSegmentItem {
+  id: string;
+  deviceId: string;
+  platform: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  source: 'offline_sync';
+}
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'offline';
 
@@ -55,6 +65,7 @@ export class AntiEyeSyncClient {
   private clockOffsetMs = 0;
   private lastRttMs: number | null = null;
   private isLocalActive = true;
+  private offlineSegStartMs: number | null = null;
 
   private localState: EyeStateSnapshot = createInitialState();
   private localSettings: UserSettings = { ...DEFAULT_SETTINGS };
@@ -296,6 +307,9 @@ export class AntiEyeSyncClient {
       clientTsMs: nowMs,
     });
     if (!sent) {
+      if (this.offlineSegStartMs === null) {
+        this.offlineSegStartMs = nowMs;
+      }
       this.enqueueOffline({
         eventId,
         type: 'device.active',
@@ -330,6 +344,17 @@ export class AntiEyeSyncClient {
       clientTsMs: nowMs,
     });
     if (!sent) {
+      if (this.offlineSegStartMs !== null && calibratedInput > this.offlineSegStartMs + 3000) {
+        this.enqueueOfflineSegment({
+          id: `web_seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          deviceId: this.config.deviceId,
+          platform: this.config.platform,
+          startedAtMs: this.offlineSegStartMs,
+          endedAtMs: calibratedInput,
+          source: 'offline_sync',
+        });
+      }
+      this.offlineSegStartMs = null;
       this.enqueueOffline({
         eventId,
         type: 'device.idle',
@@ -427,14 +452,41 @@ export class AntiEyeSyncClient {
     }
   }
 
+  private enqueueOfflineSegment(seg: OfflineSegmentItem): void {
+    try {
+      const existing = JSON.parse(localStorage.getItem(OFFLINE_SEGMENTS_KEY) || '[]') as OfflineSegmentItem[];
+      existing.push(seg);
+      localStorage.setItem(OFFLINE_SEGMENTS_KEY, JSON.stringify(existing.slice(-300)));
+    } catch {
+      // ignore
+    }
+  }
+
   private async flushOfflineQueue(): Promise<void> {
+    if (this.offlineSegStartMs !== null) {
+      const nowMs = this.getSyncedNowMs();
+      if (nowMs > this.offlineSegStartMs + 3000) {
+        this.enqueueOfflineSegment({
+          id: `web_seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          deviceId: this.config.deviceId,
+          platform: this.config.platform,
+          startedAtMs: this.offlineSegStartMs,
+          endedAtMs: nowMs,
+          source: 'offline_sync',
+        });
+      }
+      this.offlineSegStartMs = null;
+    }
+
     let queue: OfflineEventItem[] = [];
+    let segments: OfflineSegmentItem[] = [];
     try {
       queue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]') as OfflineEventItem[];
+      segments = JSON.parse(localStorage.getItem(OFFLINE_SEGMENTS_KEY) || '[]') as OfflineSegmentItem[];
     } catch {
       return;
     }
-    if (queue.length === 0) return;
+    if (queue.length === 0 && segments.length === 0) return;
 
     const res = await fetch(`${this.config.serverUrl}/api/v1/sync/batch`, {
       method: 'POST',
@@ -442,10 +494,11 @@ export class AntiEyeSyncClient {
         'Content-Type': 'application/json',
         'x-sync-key': this.config.syncKey,
       },
-      body: JSON.stringify({ events: queue, segments: [] }),
+      body: JSON.stringify({ events: queue, segments }),
     });
     if (res.ok) {
       localStorage.removeItem(OFFLINE_QUEUE_KEY);
+      localStorage.removeItem(OFFLINE_SEGMENTS_KEY);
       const data = (await res.json()) as { state: EyeStateSnapshot; devices: DevicePresence[] };
       this.localState = data.state;
       this.localDevices = data.devices;

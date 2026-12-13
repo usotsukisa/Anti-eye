@@ -3,8 +3,21 @@ import type { EyePhase, PlatformType } from '@anti-eye/shared';
 export interface DesktopBridgeApi {
   isElectron: true;
   platform: PlatformType;
-  getServerInfo: () => Promise<{ serverUrl: string; lanUrls: string[]; port: number; autoLaunch: boolean }>;
+  getServerInfo: () => Promise<{
+    serverUrl: string;
+    lanUrls: string[];
+    port: number;
+    autoLaunch: boolean;
+    trayLowMemoryMode: boolean;
+  }>;
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
+  setTrayLowMemoryMode?: (enabled: boolean) => Promise<boolean>;
+  syncDesktopConfig?: (cfg: {
+    deviceId: string;
+    deviceName: string;
+    serverUrl: string;
+    syncKey: string;
+  }) => Promise<void>;
   setIdleThreshold: (idleSec: number) => Promise<void>;
   setGameDetectorConfig?: (cfg: {
     autoDetect: boolean;
@@ -34,6 +47,13 @@ export interface DesktopBridgeApi {
   onGameStateChange?: (cb: (ev: { inGame: boolean; gameName: string | null; source: string }) => void) => () => void;
 }
 
+export interface AndroidGuardHealth {
+  notificationsGranted: boolean;
+  ignoringBatteryOptimizations: boolean;
+  pendingSegments: number;
+  pendingEvents: number;
+}
+
 export interface CapacitorEyeGuardPlugin {
   startMonitoring: (opts: {
     serverUrl: string;
@@ -42,7 +62,10 @@ export interface CapacitorEyeGuardPlugin {
     deviceName: string;
   }) => Promise<void>;
   stopMonitoring: () => Promise<void>;
+  getGuardHealth?: () => Promise<AndroidGuardHealth>;
+  requestCameraPermission?: () => Promise<{ granted: boolean }>;
   openBatterySettings?: () => Promise<void>;
+  openNotificationSettings?: () => Promise<void>;
   notifyBreak: (opts: { title: string; body: string }) => Promise<void>;
   addListener: (
     eventName: 'screenStateChange',

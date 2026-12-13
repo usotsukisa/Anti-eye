@@ -18,7 +18,7 @@ if (!fs.existsSync(androidDir)) {
 
 // 1. 注入全部 Kotlin 原生守护服务与插件源码
 fs.mkdirSync(javaPkgDir, { recursive: true });
-for (const file of ['EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
+for (const file of ['OfflineStore.kt', 'EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
   fs.copyFileSync(path.join(__dirname, file), path.join(javaPkgDir, file));
 }
 const oldJavaMain = path.join(javaPkgDir, 'MainActivity.java');
@@ -71,6 +71,8 @@ fs.writeFileSync(appBuildGradle, gradle, 'utf8');
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 const requiredPermissions = [
   'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.CAMERA',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
   'android.permission.POST_NOTIFICATIONS',

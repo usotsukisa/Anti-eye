@@ -71,6 +71,7 @@ export const App: React.FC = () => {
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [lanUrls, setLanUrls] = useState<string[]>([]);
   const [autoLaunch, setAutoLaunch] = useState(false);
+  const [trayLowMemoryMode, setTrayLowMemoryMode] = useState(true);
 
   const [eyeState, setEyeState] = useState<EyeStateSnapshot>(() => {
     const base = createInitialState();
@@ -130,6 +131,9 @@ export const App: React.FC = () => {
       .getServerInfo()
       .then((info) => {
         setAutoLaunch(info.autoLaunch);
+        if (typeof info.trayLowMemoryMode === 'boolean') {
+          setTrayLowMemoryMode(info.trayLowMemoryMode);
+        }
         if (info.lanUrls.length > 0) {
           setLanUrls(info.lanUrls);
         }
@@ -152,6 +156,19 @@ export const App: React.FC = () => {
       .then(setStats)
       .catch(() => {});
   }, []);
+
+  // 将桌面端设备标识与连接配置同步给 Electron 主进程（供托盘极简省内存守护使用）
+  useEffect(() => {
+    if (isOverlayWindow || !window.antiEyeDesktop?.syncDesktopConfig) return;
+    window.antiEyeDesktop
+      .syncDesktopConfig({
+        deviceId: config.deviceId,
+        deviceName: config.deviceName,
+        serverUrl: config.serverUrl,
+        syncKey: config.syncKey,
+      })
+      .catch(() => {});
+  }, [config.deviceId, config.deviceName, config.serverUrl, config.syncKey, isOverlayWindow]);
 
   // 若运行在 Android 原生 APK（Capacitor）中，自动把连接配置同步给 Kotlin 原生后台守护服务
   useEffect(() => {
@@ -272,13 +289,38 @@ export const App: React.FC = () => {
     });
   }, [isOverlayWindow]);
 
-  // 250ms 本地平滑倒计时渲染（零网络开销）
+  // 250ms 本地平滑倒计时渲染（窗口不可见时自动暂停以节省 CPU，切回前台瞬间恢复）
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    let timer: number | null = null;
+    const start = () => {
+      if (timer !== null) return;
       setNowTick(Date.now());
-    }, 250);
-    return () => clearInterval(timer);
-  }, []);
+      timer = window.setInterval(() => {
+        setNowTick(Date.now());
+      }, 250);
+    };
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVis = () => {
+      if (document.hidden && !isOverlayWindow) {
+        stop();
+      } else {
+        start();
+      }
+    };
+    if (!document.hidden || isOverlayWindow) {
+      start();
+    }
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isOverlayWindow]);
 
   // 定期刷新统计数据
   useEffect(() => {
@@ -435,6 +477,13 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const handleToggleTrayLowMemory = useCallback((enabled: boolean) => {
+    window.antiEyeDesktop
+      ?.setTrayLowMemoryMode?.(enabled)
+      .then((res) => setTrayLowMemoryMode(res))
+      .catch(() => {});
+  }, []);
+
   const handleToggleGameMode = useCallback((enabled: boolean) => {
     if (window.antiEyeDesktop?.setManualGameMode) {
       window.antiEyeDesktop.setManualGameMode(enabled).catch(() => {});
@@ -562,6 +611,8 @@ export const App: React.FC = () => {
             isDesktop={isDesktop}
             autoLaunch={autoLaunch}
             onToggleAutoLaunch={handleToggleAutoLaunch}
+            trayLowMemoryMode={trayLowMemoryMode}
+            onToggleTrayLowMemory={handleToggleTrayLowMemory}
           />
         )}
       </NavigationShell>
