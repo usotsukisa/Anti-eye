@@ -1,0 +1,415 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BreakActionType,
+  DEFAULT_SETTINGS,
+  DevicePresence,
+  EyeStateSnapshot,
+  StatsSummary,
+  UserSettings,
+  computeCountdown,
+  createInitialState,
+} from '@anti-eye/shared';
+import { BreakOverlay } from './components/BreakOverlay';
+import { NavTab, NavigationShell } from './components/NavigationShell';
+import { QRConnectModal } from './components/QRConnectModal';
+import { formatMmSs, getPhaseMeta } from './components/TimerRing';
+import { DashboardPage } from './pages/DashboardPage';
+import { DevicesPage } from './pages/DevicesPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { StatsPage } from './pages/StatsPage';
+import { playChime } from './services/audio';
+import {
+  LocalClientConfig,
+  loadClientConfig,
+  requestBrowserNotificationPermission,
+  saveClientConfig,
+  showNativeBreakNotification,
+  startPlatformActivityWatcher,
+} from './services/platform';
+import { AntiEyeSyncClient, ConnectionStatus } from './services/syncClient';
+import { ThemeMode, ThemeSeedId, applyMd3Theme } from './theme/md3';
+
+const THEME_STORAGE_KEY = 'anti_eye_theme_v1';
+
+function loadSavedTheme(): { seed: ThemeSeedId; mode: ThemeMode } {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { seed?: ThemeSeedId; mode?: ThemeMode };
+      return {
+        seed: parsed.seed ?? 'sage',
+        mode: parsed.mode ?? 'system',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { seed: 'sage', mode: 'system' };
+}
+
+export const App: React.FC = () => {
+  const isOverlayWindow = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('mode') === 'overlay';
+  }, []);
+
+  const [config, setConfig] = useState<LocalClientConfig>(() => loadClientConfig());
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [qrOpen, setQrOpen] = useState(false);
+
+  const [theme, setTheme] = useState(loadSavedTheme);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [rttMs, setRttMs] = useState<number | null>(null);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [lanUrls, setLanUrls] = useState<string[]>([]);
+  const [autoLaunch, setAutoLaunch] = useState(false);
+
+  const [eyeState, setEyeState] = useState<EyeStateSnapshot>(() => createInitialState());
+  const [settings, setSettings] = useState<UserSettings>(() => ({ ...DEFAULT_SETTINGS }));
+  const [devices, setDevices] = useState<DevicePresence[]>([]);
+  const [stats, setStats] = useState<StatsSummary | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const clientRef = useRef<AntiEyeSyncClient | null>(null);
+  const prevPhaseRef = useRef(eyeState.phase);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const isElectron = Boolean(window.antiEyeDesktop?.isElectron);
+
+  // 应用 MD3 主题
+  useEffect(() => {
+    if (isOverlayWindow) {
+      document.body.classList.add('overlay-window');
+    }
+    applyMd3Theme(theme.seed, theme.mode);
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const onSystemChange = () => applyMd3Theme(theme.seed, theme.mode);
+    mq?.addEventListener?.('change', onSystemChange);
+    return () => mq?.removeEventListener?.('change', onSystemChange);
+  }, [theme, isOverlayWindow]);
+
+  const handleThemeChange = (seed: ThemeSeedId, mode: ThemeMode) => {
+    const next = { seed, mode };
+    setTheme(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  // 若在 Electron 桌面端，读取内嵌同步服务器地址与开机自启状态
+  useEffect(() => {
+    if (!window.antiEyeDesktop) return;
+    window.antiEyeDesktop
+      .getServerInfo()
+      .then((info) => {
+        setAutoLaunch(info.autoLaunch);
+        if (info.lanUrls.length > 0) {
+          setLanUrls(info.lanUrls);
+        }
+        // 若用户未手动改过公网地址，自动指向内置桌面同步服务
+        setConfig((prev) => {
+          if (prev.serverUrl.startsWith('http://127.0.0.1') || prev.serverUrl.startsWith('http://localhost')) {
+            const next = { ...prev, serverUrl: info.serverUrl };
+            saveClientConfig(next);
+            return next;
+          }
+          return prev;
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshStats = useCallback(() => {
+    clientRef.current
+      ?.fetchStats()
+      .then(setStats)
+      .catch(() => {});
+  }, []);
+
+  // 若运行在 Android 原生 APK（Capacitor）中，自动把连接配置同步给 Kotlin 原生后台守护服务
+  useEffect(() => {
+    if (isOverlayWindow) return;
+    window.Capacitor?.Plugins?.EyeGuard?.startMonitoring({
+      serverUrl: config.serverUrl,
+      syncKey: config.syncKey,
+      deviceId: config.deviceId,
+      deviceName: config.deviceName,
+    }).catch(() => {});
+  }, [config.serverUrl, config.syncKey, config.deviceId, config.deviceName, isOverlayWindow]);
+
+  // 建立 WebSocket 跨端同步客户端
+  useEffect(() => {
+    requestBrowserNotificationPermission();
+
+    const client = new AntiEyeSyncClient(config, {
+      onStatus: (status, rtt, offset) => {
+        setConnectionStatus(status);
+        setRttMs(rtt);
+        setClockOffsetMs(offset);
+      },
+      onSnapshot: ({ state, settings: nextSettings, devices: nextDevices, lanUrls: urls }) => {
+        setEyeState(state);
+        if (nextSettings) setSettings(nextSettings);
+        setDevices(nextDevices);
+        if (urls && urls.length > 0) setLanUrls(urls);
+      },
+      onBreakTrigger: ({ targetDeviceId, breakType, durationSec, state }) => {
+        setEyeState(state);
+        const shouldAlertHere = !targetDeviceId || targetDeviceId === config.deviceId;
+        if (shouldAlertHere && !isOverlayWindow) {
+          if (settingsRef.current.soundEnabled) {
+            playChime('break_due');
+          }
+          const title = breakType === 'long' ? '该长休息一下啦' : '20-20-20 护眼时间到';
+          const body = `请向 6 米外远眺 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`}，放松双眼。`;
+          showNativeBreakNotification(title, body);
+        }
+      },
+    });
+
+    clientRef.current = client;
+    client.connect();
+
+    // 首次拉取统计数据
+    const statsTimer = window.setTimeout(() => {
+      client
+        .fetchStats()
+        .then(setStats)
+        .catch(() => {});
+    }, 600);
+
+    return () => {
+      clearTimeout(statsTimer);
+      client.disconnect();
+      clientRef.current = null;
+    };
+    // 仅在端点或密钥变化时重建连接
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.serverUrl, config.syncKey]);
+
+  // 平台原生活跃状态感知（仅主窗口上报，避免遮罩子窗口重复上报）
+  useEffect(() => {
+    if (isOverlayWindow) return;
+    const stop = startPlatformActivityWatcher({
+      idleDetectSec: settings.idleDetectSec,
+      onActive: () => clientRef.current?.reportActive(),
+      onIdle: (lastInputAtMs) => clientRef.current?.reportIdle(lastInputAtMs),
+    });
+    return stop;
+  }, [settings.idleDetectSec, isOverlayWindow]);
+
+  // 监听 Electron 系统托盘快捷操作（如右键托盘「立即休息」「推迟 5 分钟」）
+  useEffect(() => {
+    if (!window.antiEyeDesktop || isOverlayWindow) return;
+    return window.antiEyeDesktop.onTrayAction((ev) => {
+      clientRef.current?.sendBreakAction(ev.action as BreakActionType, ev.snoozeSec);
+    });
+  }, [isOverlayWindow]);
+
+  // 250ms 本地平滑倒计时渲染（零网络开销）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 250);
+    return () => clearInterval(timer);
+  }, []);
+
+  // 定期刷新统计数据
+  useEffect(() => {
+    if (isOverlayWindow) return;
+    const timer = window.setInterval(() => refreshStats(), 30_000);
+    return () => clearInterval(timer);
+  }, [isOverlayWindow, refreshStats]);
+
+  const syncedNowMs = nowTick + clockOffsetMs;
+  const countdown = computeCountdown(eyeState, settings, syncedNowMs);
+
+  // 监听状态跃迁：休息结束播放提示音 + 同步 Electron 托盘与多屏遮罩
+  useEffect(() => {
+    if (isOverlayWindow) return;
+    const prev = prevPhaseRef.current;
+    if (prev === 'RESTING' && eyeState.phase !== 'RESTING') {
+      if (settings.soundEnabled) {
+        playChime('rest_complete');
+      }
+      refreshStats();
+    }
+    prevPhaseRef.current = eyeState.phase;
+
+    if (window.antiEyeDesktop) {
+      const shouldShowDesktopOverlay =
+        eyeState.phase === 'RESTING' ||
+        (eyeState.phase === 'BREAK_DUE' &&
+          (!eyeState.primaryDeviceId || eyeState.primaryDeviceId === config.deviceId));
+
+      if (shouldShowDesktopOverlay) {
+        window.antiEyeDesktop.showBreakOverlay({
+          phase: eyeState.phase,
+          breakType: eyeState.currentBreakType,
+          reminderMode: settings.reminderMode,
+        });
+      } else {
+        window.antiEyeDesktop.hideBreakOverlay();
+      }
+    }
+  }, [eyeState.phase, eyeState.primaryDeviceId, eyeState.currentBreakType, settings.reminderMode, settings.soundEnabled, config.deviceId, isOverlayWindow, refreshStats]);
+
+  // 更新 Electron 系统托盘文字
+  useEffect(() => {
+    if (!window.antiEyeDesktop || isOverlayWindow) return;
+    const meta = getPhaseMeta(eyeState.phase);
+    window.antiEyeDesktop.updateTrayStatus({
+      phase: eyeState.phase,
+      label: meta.label,
+      remainingText: formatMmSs(countdown.remainingMs),
+    });
+  }, [eyeState.phase, Math.ceil(countdown.remainingMs / 1000), isOverlayWindow]);
+
+  const handleBreakAction = useCallback((action: BreakActionType, snoozeSec?: number) => {
+    clientRef.current?.sendBreakAction(action, snoozeSec);
+    if (action === 'complete_rest' || action === 'skip') {
+      window.setTimeout(() => refreshStats(), 500);
+    }
+  }, [refreshStats]);
+
+  const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+    clientRef.current?.updateSettings(patch).catch(() => {});
+  }, []);
+
+  const handleSaveConfig = useCallback((next: LocalClientConfig) => {
+    saveClientConfig(next);
+    setConfig(next);
+    clientRef.current?.updateConfig(next);
+  }, []);
+
+  const handleRemoveDevice = useCallback((deviceId: string) => {
+    clientRef.current?.removeDevice(deviceId).catch(() => {});
+  }, []);
+
+  const handleExport = useCallback(async () => {
+    try {
+      const data = await clientRef.current?.exportData();
+      if (!data) return;
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `anti-eye-report-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleAutoLaunch = useCallback((enabled: boolean) => {
+    window.antiEyeDesktop
+      ?.setAutoLaunch(enabled)
+      .then((res) => setAutoLaunch(res))
+      .catch(() => {});
+  }, []);
+
+  // 独立多屏透明遮罩窗口模式（由 Windows Electron 拉起）
+  if (isOverlayWindow) {
+    if (eyeState.phase !== 'BREAK_DUE' && eyeState.phase !== 'RESTING') {
+      return null;
+    }
+    return (
+      <BreakOverlay
+        state={eyeState}
+        settings={settings}
+        remainingMs={countdown.remainingMs}
+        onAction={handleBreakAction}
+      />
+    );
+  }
+
+  const showInlineOverlay =
+    !isElectron &&
+    (eyeState.phase === 'RESTING' ||
+      (eyeState.phase === 'BREAK_DUE' &&
+        (!eyeState.primaryDeviceId || eyeState.primaryDeviceId === config.deviceId)));
+
+  return (
+    <>
+      <NavigationShell
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          if (tab === 'stats' || tab === 'dashboard') refreshStats();
+        }}
+        connectionStatus={connectionStatus}
+        rttMs={rttMs}
+        onQuickRest={() => handleBreakAction('start_rest')}
+        onOpenQr={() => setQrOpen(true)}
+      >
+        {activeTab === 'dashboard' && (
+          <DashboardPage
+            state={eyeState}
+            settings={settings}
+            devices={devices}
+            stats={stats}
+            remainingMs={countdown.remainingMs}
+            progress={countdown.progress}
+            currentDeviceId={config.deviceId}
+            onAction={handleBreakAction}
+            onOpenQr={() => setQrOpen(true)}
+          />
+        )}
+
+        {activeTab === 'stats' && (
+          <StatsPage stats={stats} onRefresh={refreshStats} onExport={handleExport} />
+        )}
+
+        {activeTab === 'devices' && (
+          <DevicesPage
+            devices={devices}
+            config={config}
+            connectionStatus={connectionStatus}
+            rttMs={rttMs}
+            clockOffsetMs={clockOffsetMs}
+            lanUrls={lanUrls}
+            onSaveConfig={handleSaveConfig}
+            onRemoveDevice={handleRemoveDevice}
+            onOpenQr={() => setQrOpen(true)}
+            onReconnect={() => clientRef.current?.reconnectNow()}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsPage
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            themeSeed={theme.seed}
+            themeMode={theme.mode}
+            onChangeTheme={handleThemeChange}
+            isElectron={isElectron}
+            autoLaunch={autoLaunch}
+            onToggleAutoLaunch={handleToggleAutoLaunch}
+          />
+        )}
+      </NavigationShell>
+
+      {showInlineOverlay && (
+        <BreakOverlay
+          state={eyeState}
+          settings={settings}
+          remainingMs={countdown.remainingMs}
+          onAction={handleBreakAction}
+        />
+      )}
+
+      <QRConnectModal
+        open={qrOpen}
+        onClose={() => setQrOpen(false)}
+        lanUrls={lanUrls}
+        serverUrl={config.serverUrl}
+        syncKey={config.syncKey}
+      />
+    </>
+  );
+};

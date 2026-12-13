@@ -1,0 +1,117 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const androidDir = path.resolve(__dirname, '..', 'web', 'android');
+const javaPkgDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'com', 'antieye', 'app');
+const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+const appBuildGradle = path.join(androidDir, 'app', 'build.gradle');
+const rootBuildGradle = path.join(androidDir, 'build.gradle');
+
+if (!fs.existsSync(androidDir)) {
+  console.error('未找到 Capacitor Android 工程，请先运行 npx cap add android');
+  process.exit(1);
+}
+
+// 1. 注入全部 Kotlin 原生守护服务与插件源码
+fs.mkdirSync(javaPkgDir, { recursive: true });
+for (const file of ['EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
+  fs.copyFileSync(path.join(__dirname, file), path.join(javaPkgDir, file));
+}
+const oldJavaMain = path.join(javaPkgDir, 'MainActivity.java');
+if (fs.existsSync(oldJavaMain)) fs.unlinkSync(oldJavaMain);
+
+// 2. 在根 build.gradle 加入 Kotlin Gradle Plugin
+let rootGradle = fs.readFileSync(rootBuildGradle, 'utf8');
+if (!rootGradle.includes('kotlin-gradle-plugin')) {
+  rootGradle = rootGradle.replace(
+    'dependencies {',
+    'dependencies {\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21"',
+  );
+  fs.writeFileSync(rootBuildGradle, rootGradle, 'utf8');
+}
+
+// 3. 在 app/build.gradle 中加入 Kotlin 插件、统一 Java/Kotlin 21 Toolchain 与 OkHttp 依赖
+let gradle = fs.readFileSync(appBuildGradle, 'utf8');
+if (!gradle.includes('org.jetbrains.kotlin.android')) {
+  gradle = gradle.replace(
+    "apply plugin: 'com.android.application'",
+    "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'",
+  );
+}
+if (!gradle.includes('jvmToolchain(21)')) {
+  gradle += `
+kotlin {
+    jvmToolchain(21)
+}
+`;
+}
+if (!gradle.includes('compileOptions')) {
+  gradle = gradle.replace(
+    'android {',
+    `android {
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }`,
+  );
+}
+if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
+  gradle = gradle.replace(
+    'dependencies {',
+    'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"',
+  );
+}
+fs.writeFileSync(appBuildGradle, gradle, 'utf8');
+
+// 4. 在 AndroidManifest.xml 注入权限、明文局域网允许、前台服务与开机自启广播接收器
+let manifest = fs.readFileSync(manifestPath, 'utf8');
+const requiredPermissions = [
+  'android.permission.INTERNET',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+  'android.permission.POST_NOTIFICATIONS',
+  'android.permission.RECEIVE_BOOT_COMPLETED',
+  'android.permission.VIBRATE',
+  'android.permission.USE_FULL_SCREEN_INTENT',
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+];
+
+for (const perm of requiredPermissions) {
+  if (!manifest.includes(perm)) {
+    manifest = manifest.replace(
+      '<application',
+      `<uses-permission android:name="${perm}" />\n    <application`,
+    );
+  }
+}
+
+if (!manifest.includes('android:usesCleartextTraffic')) {
+  manifest = manifest.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
+}
+
+if (!manifest.includes('.EyeGuardService')) {
+  const serviceXml = `
+        <service
+            android:name=".EyeGuardService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>`;
+  manifest = manifest.replace('</application>', serviceXml);
+}
+
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+console.log('✅ 已成功将 Anti-Eye 原生后台守护服务注入 Capacitor Android 工程！');

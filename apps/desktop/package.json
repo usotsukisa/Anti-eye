@@ -1,0 +1,50 @@
+{
+  "name": "@anti-eye/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "author": "Anti-Eye",
+  "description": "Anti-Eye Windows Desktop App (Electron + Material Design 3)",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "electron .",
+    "package:win": "electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "@anti-eye/server": "*",
+    "@anti-eye/shared": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "electron": "35.7.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.antieye.desktop",
+    "productName": "Anti-Eye",
+    "electronVersion": "35.7.5",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json",
+      {
+        "from": "../web/dist",
+        "to": "web-dist"
+      }
+    ],
+    "extraMetadata": {
+      "main": "dist/main.js"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Anti-Eye-${version}-Windows-Portable.exe"
+    }
+  }
+}

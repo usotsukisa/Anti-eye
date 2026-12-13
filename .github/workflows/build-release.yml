@@ -1,0 +1,61 @@
+name: Build Windows EXE & Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm install
+      - name: Run tests & build all packages
+        run: |
+          npm test
+          npm run build
+      - name: Package Windows Portable EXE
+        run: npm run package:win --workspace=@anti-eye/desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Anti-Eye-Windows-Portable
+          path: apps/desktop/release/*.exe
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install dependencies & build MD3 Web
+        run: |
+          npm install
+          npm run build:shared
+          npm run build:web
+      - name: Install Capacitor 7 & generate Android project
+        run: |
+          npm install -w @anti-eye/web @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 --no-save
+          cd apps/web
+          npx cap add android
+          npx cap sync android
+      - name: Inject native Kotlin EyeGuard background service
+        run: node apps/android-native/patch-android-project.mjs
+      - name: Compile Android APK
+        working-directory: apps/web/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Anti-Eye-Android-APK
+          path: apps/web/android/app/build/outputs/apk/debug/*.apk

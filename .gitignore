@@ -1,0 +1,16 @@
+node_modules/
+dist/
+release/
+*.tsbuildinfo
+*.sqlite
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+apps/web/android/app/build/
+apps/web/android/.gradle/
+apps/desktop/out/
+*.log
+.DS_Store
+Thumbs.db

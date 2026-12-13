@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: anti-eye-sync
+    runtime: docker
+    plan: free
+    envVars:
+      - key: PORT
+        value: "3847"
+      - key: ANTI_EYE_DB_PATH
+        value: /app/data/anti-eye.sqlite

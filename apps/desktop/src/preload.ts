@@ -1,0 +1,37 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+const platformMap: Record<string, string> = {
+  win32: 'windows',
+  darwin: 'macos',
+  linux: 'linux',
+};
+
+contextBridge.exposeInMainWorld('antiEyeDesktop', {
+  isElectron: true,
+  platform: platformMap[process.platform] || 'windows',
+  getServerInfo: () => ipcRenderer.invoke('anti-eye:get-server-info'),
+  setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
+  setIdleThreshold: (idleSec: number) => ipcRenderer.invoke('anti-eye:set-idle-threshold', idleSec),
+  updateTrayStatus: (payload: { phase: string; label: string; remainingText: string }) => {
+    ipcRenderer.send('anti-eye:tray-status', payload);
+  },
+  showBreakOverlay: (payload: { phase: string; breakType: string; reminderMode: string }) => {
+    ipcRenderer.send('anti-eye:show-overlay', payload);
+  },
+  hideBreakOverlay: () => {
+    ipcRenderer.send('anti-eye:hide-overlay');
+  },
+  sendOverlayAction: (action: string, snoozeSec?: number) => {
+    ipcRenderer.send('anti-eye:overlay-action', { action, snoozeSec });
+  },
+  onActivityChange: (cb: (ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => void) => {
+    const listener = (_e: unknown, ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => cb(ev);
+    ipcRenderer.on('anti-eye:activity-change', listener);
+    return () => ipcRenderer.removeListener('anti-eye:activity-change', listener);
+  },
+  onTrayAction: (cb: (ev: { action: string; snoozeSec?: number }) => void) => {
+    const listener = (_e: unknown, ev: { action: string; snoozeSec?: number }) => cb(ev);
+    ipcRenderer.on('anti-eye:tray-action', listener);
+    return () => ipcRenderer.removeListener('anti-eye:tray-action', listener);
+  },
+});

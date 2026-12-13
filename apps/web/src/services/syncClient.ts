@@ -1,0 +1,414 @@
+import {
+  BreakActionType,
+  ClientWsMessage,
+  DEFAULT_SETTINGS,
+  DevicePresence,
+  EyeStateSnapshot,
+  OfflineEventItem,
+  ServerWsMessage,
+  StatsSummary,
+  UserSettings,
+  applyBreakAction,
+  applyDeviceActive,
+  applyDeviceIdle,
+  createInitialState,
+} from '@anti-eye/shared';
+import type { LocalClientConfig } from './platform';
+
+const OFFLINE_QUEUE_KEY = 'anti_eye_offline_queue_v1';
+
+export type ConnectionStatus = 'connecting' | 'connected' | 'offline';
+
+export interface SyncClientListeners {
+  onStatus: (status: ConnectionStatus, rttMs: number | null, clockOffsetMs: number) => void;
+  onSnapshot: (payload: {
+    state: EyeStateSnapshot;
+    settings?: UserSettings;
+    devices: DevicePresence[];
+    lanUrls?: string[];
+  }) => void;
+  onBreakTrigger: (payload: {
+    targetDeviceId: string | null;
+    breakType: 'short' | 'long';
+    durationSec: number;
+    reminderMode: 'gentle' | 'strict';
+    state: EyeStateSnapshot;
+  }) => void;
+}
+
+function makeEventId(): string {
+  return `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class AntiEyeSyncClient {
+  private ws: WebSocket | null = null;
+  private reconnectTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private destroyed = false;
+
+  private clockOffsetMs = 0;
+  private lastRttMs: number | null = null;
+  private isLocalActive = true;
+
+  private localState: EyeStateSnapshot = createInitialState();
+  private localSettings: UserSettings = { ...DEFAULT_SETTINGS };
+  private localDevices: DevicePresence[] = [];
+
+  constructor(
+    private config: LocalClientConfig,
+    private listeners: SyncClientListeners,
+  ) {}
+
+  getSyncedNowMs(): number {
+    return Date.now() + this.clockOffsetMs;
+  }
+
+  updateConfig(next: LocalClientConfig): void {
+    const changedEndpoint =
+      next.serverUrl !== this.config.serverUrl || next.syncKey !== this.config.syncKey;
+    this.config = next;
+    if (changedEndpoint) {
+      this.reconnectNow();
+    } else {
+      this.sendHello();
+    }
+  }
+
+  connect(): void {
+    this.destroyed = false;
+    this.openSocket();
+    this.startHeartbeat();
+  }
+
+  disconnect(): void {
+    this.destroyed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+
+  reconnectNow(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.reconnectAttempt = 0;
+    this.openSocket();
+  }
+
+  private buildWsUrl(): string {
+    const base = this.config.serverUrl.replace(/^http/i, 'ws').replace(/\/+$/, '');
+    return `${base}/ws?syncKey=${encodeURIComponent(this.config.syncKey)}`;
+  }
+
+  private openSocket(): void {
+    if (this.destroyed) return;
+    this.listeners.onStatus('connecting', this.lastRttMs, this.clockOffsetMs);
+
+    try {
+      const ws = new WebSocket(this.buildWsUrl());
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempt = 0;
+        this.listeners.onStatus('connected', this.lastRttMs, this.clockOffsetMs);
+        this.sendPing();
+        this.sendHello();
+        this.flushOfflineQueue().catch(() => {});
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as ServerWsMessage;
+          this.handleMessage(msg);
+        } catch {
+          // ignore malformed
+        }
+      };
+
+      ws.onerror = () => {
+        // handled by onclose
+      };
+
+      ws.onclose = () => {
+        if (this.destroyed) return;
+        this.listeners.onStatus('offline', null, this.clockOffsetMs);
+        const delay = Math.min(15_000, 1000 * Math.pow(1.6, this.reconnectAttempt));
+        this.reconnectAttempt += 1;
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
+      };
+    } catch {
+      this.listeners.onStatus('offline', null, this.clockOffsetMs);
+      this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
+    }
+  }
+
+  private handleMessage(msg: ServerWsMessage): void {
+    if (msg.type === 'pong') {
+      const now = Date.now();
+      const rtt = Math.max(0, now - msg.clientTsMs);
+      this.lastRttMs = rtt;
+      this.clockOffsetMs = Math.round(msg.serverTimeMs - (msg.clientTsMs + rtt / 2));
+      this.listeners.onStatus('connected', this.lastRttMs, this.clockOffsetMs);
+      return;
+    }
+
+    if (msg.type === 'welcome') {
+      this.localState = msg.state;
+      this.localSettings = msg.settings;
+      this.localDevices = msg.devices;
+      this.listeners.onSnapshot({
+        state: msg.state,
+        settings: msg.settings,
+        devices: msg.devices,
+        lanUrls: msg.lanUrls,
+      });
+      return;
+    }
+
+    if (msg.type === 'state.updated') {
+      this.localState = msg.state;
+      this.localDevices = msg.devices;
+      this.listeners.onSnapshot({
+        state: msg.state,
+        devices: msg.devices,
+      });
+      return;
+    }
+
+    if (msg.type === 'settings.updated') {
+      this.localSettings = msg.settings;
+      this.listeners.onSnapshot({
+        state: this.localState,
+        settings: msg.settings,
+        devices: this.localDevices,
+      });
+      return;
+    }
+
+    if (msg.type === 'break.trigger') {
+      this.localState = msg.state;
+      this.listeners.onBreakTrigger({
+        targetDeviceId: msg.targetDeviceId,
+        breakType: msg.breakType,
+        durationSec: msg.durationSec,
+        reminderMode: msg.reminderMode,
+        state: msg.state,
+      });
+    }
+  }
+
+  private sendRaw(msg: ClientWsMessage): boolean {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    }
+    return false;
+  }
+
+  private sendPing(): void {
+    this.sendRaw({ type: 'ping', clientTsMs: Date.now() });
+  }
+
+  private sendHello(): void {
+    this.sendRaw({
+      type: 'hello',
+      deviceId: this.config.deviceId,
+      deviceName: this.config.deviceName,
+      platform: this.config.platform,
+      isActive: this.isLocalActive,
+      clientTsMs: this.getSyncedNowMs(),
+    });
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = window.setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.sendPing();
+        if (this.isLocalActive) {
+          this.reportActive();
+        }
+      }
+    }, 30_000);
+  }
+
+  reportActive(): void {
+    this.isLocalActive = true;
+    const nowMs = this.getSyncedNowMs();
+    const eventId = makeEventId();
+    const sent = this.sendRaw({
+      type: 'device.active',
+      eventId,
+      deviceId: this.config.deviceId,
+      deviceName: this.config.deviceName,
+      platform: this.config.platform,
+      clientTsMs: nowMs,
+    });
+    if (!sent) {
+      this.enqueueOffline({
+        eventId,
+        type: 'device.active',
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        platform: this.config.platform,
+        clientTsMs: nowMs,
+      });
+      // 本地离线降级演算，确保断网也能继续计时
+      const res = applyDeviceActive(this.localState, this.localDevices, this.localSettings, {
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        platform: this.config.platform,
+        nowMs,
+      });
+      this.localState = res.state;
+      this.localDevices = res.devices;
+      this.listeners.onSnapshot({ state: res.state, devices: res.devices });
+    }
+  }
+
+  reportIdle(lastInputAtMs: number): void {
+    this.isLocalActive = false;
+    const nowMs = this.getSyncedNowMs();
+    const calibratedInput = lastInputAtMs + this.clockOffsetMs;
+    const eventId = makeEventId();
+    const sent = this.sendRaw({
+      type: 'device.idle',
+      eventId,
+      deviceId: this.config.deviceId,
+      lastInputAtMs: calibratedInput,
+      clientTsMs: nowMs,
+    });
+    if (!sent) {
+      this.enqueueOffline({
+        eventId,
+        type: 'device.idle',
+        deviceId: this.config.deviceId,
+        lastInputAtMs: calibratedInput,
+        clientTsMs: nowMs,
+      });
+      const res = applyDeviceIdle(this.localState, this.localDevices, this.localSettings, {
+        deviceId: this.config.deviceId,
+        lastInputAtMs: calibratedInput,
+        nowMs,
+      });
+      this.localState = res.state;
+      this.localDevices = res.devices;
+      this.listeners.onSnapshot({ state: res.state, devices: res.devices });
+    }
+  }
+
+  sendBreakAction(action: BreakActionType, snoozeSec?: number): void {
+    const nowMs = this.getSyncedNowMs();
+    const eventId = makeEventId();
+    const sent = this.sendRaw({
+      type: 'break.action',
+      eventId,
+      deviceId: this.config.deviceId,
+      action,
+      snoozeSec,
+      clientTsMs: nowMs,
+    });
+    if (!sent) {
+      this.enqueueOffline({
+        eventId,
+        type: 'break.action',
+        deviceId: this.config.deviceId,
+        action,
+        snoozeSec,
+        clientTsMs: nowMs,
+      });
+      const res = applyBreakAction(this.localState, this.localDevices, this.localSettings, {
+        deviceId: this.config.deviceId,
+        action,
+        snoozeSec,
+        nowMs,
+      });
+      this.localState = res.state;
+      this.localDevices = res.devices;
+      this.listeners.onSnapshot({ state: res.state, devices: res.devices });
+    }
+  }
+
+  private enqueueOffline(ev: OfflineEventItem): void {
+    try {
+      const existing = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]') as OfflineEventItem[];
+      existing.push(ev);
+      // 最多缓存 200 条防爆存储
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(existing.slice(-200)));
+    } catch {
+      // ignore
+    }
+  }
+
+  private async flushOfflineQueue(): Promise<void> {
+    let queue: OfflineEventItem[] = [];
+    try {
+      queue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]') as OfflineEventItem[];
+    } catch {
+      return;
+    }
+    if (queue.length === 0) return;
+
+    const res = await fetch(`${this.config.serverUrl}/api/v1/sync/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-sync-key': this.config.syncKey,
+      },
+      body: JSON.stringify({ events: queue, segments: [] }),
+    });
+    if (res.ok) {
+      localStorage.removeItem(OFFLINE_QUEUE_KEY);
+      const data = (await res.json()) as { state: EyeStateSnapshot; devices: DevicePresence[] };
+      this.localState = data.state;
+      this.localDevices = data.devices;
+      this.listeners.onSnapshot({ state: data.state, devices: data.devices });
+    }
+  }
+
+  async updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
+    const res = await fetch(`${this.config.serverUrl}/api/v1/settings`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-sync-key': this.config.syncKey,
+      },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw new Error('保存设置失败');
+    const data = (await res.json()) as { settings: UserSettings };
+    this.localSettings = data.settings;
+    return data.settings;
+  }
+
+  async fetchStats(): Promise<StatsSummary> {
+    const res = await fetch(`${this.config.serverUrl}/api/v1/stats/summary`, {
+      headers: { 'x-sync-key': this.config.syncKey },
+    });
+    if (!res.ok) throw new Error('拉取统计数据失败');
+    return (await res.json()) as StatsSummary;
+  }
+
+  async removeDevice(deviceId: string): Promise<void> {
+    await fetch(`${this.config.serverUrl}/api/v1/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      headers: { 'x-sync-key': this.config.syncKey },
+    });
+  }
+
+  async exportData(): Promise<unknown> {
+    const res = await fetch(`${this.config.serverUrl}/api/v1/export`, {
+      headers: { 'x-sync-key': this.config.syncKey },
+    });
+    if (!res.ok) throw new Error('导出失败');
+    return res.json();
+  }
+}
