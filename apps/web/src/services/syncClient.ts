@@ -117,6 +117,10 @@ export class AntiEyeSyncClient {
 
   private openSocket(): void {
     if (this.destroyed) return;
+    if (!this.config.serverUrl || !/^https?:\/\//i.test(this.config.serverUrl)) {
+      this.listeners.onStatus('offline', null, this.clockOffsetMs);
+      return;
+    }
     this.listeners.onStatus('connecting', this.lastRttMs, this.clockOffsetMs);
 
     try {
@@ -450,6 +454,10 @@ export class AntiEyeSyncClient {
   }
 
   async updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
+    this.localSettings = { ...this.localSettings, ...patch, updatedAtMs: Date.now() };
+    if (!this.config.serverUrl || !/^https?:\/\//i.test(this.config.serverUrl)) {
+      return this.localSettings;
+    }
     const res = await fetch(`${this.config.serverUrl}/api/v1/settings`, {
       method: 'PUT',
       headers: {
@@ -465,6 +473,9 @@ export class AntiEyeSyncClient {
   }
 
   async fetchStats(): Promise<StatsSummary> {
+    if (!this.config.serverUrl || !/^https?:\/\//i.test(this.config.serverUrl)) {
+      throw new Error('离线单机模式');
+    }
     const res = await fetch(`${this.config.serverUrl}/api/v1/stats/summary`, {
       headers: { 'x-sync-key': this.config.syncKey },
     });

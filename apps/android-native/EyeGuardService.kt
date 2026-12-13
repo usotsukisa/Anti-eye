@@ -197,6 +197,9 @@ class EyeGuardService : Service() {
     private fun buildWsUrl(): String? {
         val trimmed = serverUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null
+        if (Regex("^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+            return null
+        }
         val wsBase = trimmed.replace(Regex("^http", RegexOption.IGNORE_CASE), "ws")
         val encodedKey = URLEncoder.encode(syncKey, "UTF-8")
         return "$wsBase/ws?syncKey=$encodedKey"
@@ -214,7 +217,7 @@ class EyeGuardService : Service() {
         if (isDestroyed) return
         val wsUrl = buildWsUrl()
         if (wsUrl == null) {
-            updateGuardNotification("请在 App 内扫码或设置同步服务器地址")
+            updateGuardNotification("尚未绑定电脑地址 · 请在 App「设备」页填入局域网地址")
             return
         }
 

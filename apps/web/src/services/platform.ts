@@ -115,8 +115,17 @@ function randomId(): string {
   return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.Capacitor?.isNativePlatform?.());
+}
+
 function defaultServerUrl(): string {
   if (typeof window === 'undefined') return 'http://127.0.0.1:3847';
+  // 在 Capacitor Android 原生 App 内，window.location.origin 是手机本地的 http://localhost，并非同步服务器
+  if (isCapacitorNative()) {
+    return '';
+  }
   if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
     // Vite 开发服务器端口 5173 默认转发至 3847
     if (window.location.port === '5173') {
@@ -125,6 +134,16 @@ function defaultServerUrl(): string {
     return window.location.origin;
   }
   return 'http://127.0.0.1:3847';
+}
+
+function sanitizeServerUrl(raw: string): string {
+  const cleaned = (raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  // 防止 Android 原生 App 误连手机自身的 localhost / 127.0.0.1
+  if (isCapacitorNative() && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
 }
 
 export function loadClientConfig(): LocalClientConfig {
@@ -146,7 +165,7 @@ export function loadClientConfig(): LocalClientConfig {
     deviceId: saved.deviceId || randomId(),
     deviceName: saved.deviceName || defaultDeviceName(platform),
     platform,
-    serverUrl: (urlServer || saved.serverUrl || defaultServerUrl()).replace(/\/+$/, ''),
+    serverUrl: sanitizeServerUrl(urlServer || saved.serverUrl || defaultServerUrl()),
     syncKey: (urlSyncKey || saved.syncKey || 'my-anti-eye-room').trim(),
   };
 
@@ -228,18 +247,34 @@ export function startPlatformActivityWatcher(opts: {
     });
   }
 
-  // 2. Capacitor Android 原生监听 + Web 交互双保险
+  // 2. Capacitor Android 原生监听 + Web 交互双保险（兼容同步/Promise 返回值，绝不崩溃）
   const cleanups: Array<() => void> = [];
-  if (window.Capacitor?.Plugins?.EyeGuard) {
-    window.Capacitor.Plugins.EyeGuard.addListener('screenStateChange', (data) => {
-      if (data.isActive) {
-        opts.onActive();
-      } else {
-        opts.onIdle(data.timestampMs);
-      }
-    })
-      .then((handle) => cleanups.push(() => handle.remove()))
-      .catch(() => {});
+  try {
+    const eyeGuard = window.Capacitor?.Plugins?.EyeGuard;
+    if (eyeGuard && typeof eyeGuard.addListener === 'function') {
+      const maybePromise = eyeGuard.addListener('screenStateChange', (data) => {
+        if (data?.isActive) {
+          opts.onActive();
+        } else {
+          opts.onIdle(data?.timestampMs || Date.now());
+        }
+      });
+      Promise.resolve(maybePromise)
+        .then((handle) => {
+          if (handle && typeof handle.remove === 'function') {
+            cleanups.push(() => {
+              try {
+                handle.remove();
+              } catch {
+                // ignore
+              }
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // ignore native bridge error
   }
 
   // 3. Web / Android PWA 监听

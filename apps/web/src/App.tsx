@@ -151,12 +151,21 @@ export const App: React.FC = () => {
   // 若运行在 Android 原生 APK（Capacitor）中，自动把连接配置同步给 Kotlin 原生后台守护服务
   useEffect(() => {
     if (isOverlayWindow) return;
-    window.Capacitor?.Plugins?.EyeGuard?.startMonitoring({
-      serverUrl: config.serverUrl,
-      syncKey: config.syncKey,
-      deviceId: config.deviceId,
-      deviceName: config.deviceName,
-    }).catch(() => {});
+    try {
+      const plugin = window.Capacitor?.Plugins?.EyeGuard;
+      if (plugin && typeof plugin.startMonitoring === 'function') {
+        Promise.resolve(
+          plugin.startMonitoring({
+            serverUrl: config.serverUrl,
+            syncKey: config.syncKey,
+            deviceId: config.deviceId,
+            deviceName: config.deviceName,
+          }),
+        ).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
   }, [config.serverUrl, config.syncKey, config.deviceId, config.deviceName, isOverlayWindow]);
 
   // 建立 WebSocket 跨端同步客户端
@@ -472,18 +481,46 @@ export const App: React.FC = () => {
         onOpenQr={() => setQrOpen(true)}
       >
         {activeTab === 'dashboard' && (
-          <DashboardPage
-            state={eyeState}
-            settings={settings}
-            devices={devices}
-            stats={stats}
-            remainingMs={countdown.remainingMs}
-            progress={countdown.progress}
-            currentDeviceId={config.deviceId}
-            onAction={handleBreakAction}
-            onToggleGameMode={handleToggleGameMode}
-            onOpenQr={() => setQrOpen(true)}
-          />
+          <>
+            {!config.serverUrl && (
+              <div
+                className="md3-card-tonal"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                  <strong>📱 尚未连接电脑同步服务（当前为本机单机护眼）</strong>
+                  <div style={{ opacity: 0.85 }}>
+                    前往「设备」页填入 Windows 电脑显示的局域网地址（如 http://192.168.x.x:3847）即可开启无缝接力。
+                  </div>
+                </div>
+                <button
+                  className="md3-btn md3-btn-filled"
+                  style={{ height: 36, padding: '0 16px', fontSize: 13 }}
+                  onClick={() => setActiveTab('devices')}
+                >
+                  去配置连接
+                </button>
+              </div>
+            )}
+            <DashboardPage
+              state={eyeState}
+              settings={settings}
+              devices={devices}
+              stats={stats}
+              remainingMs={countdown.remainingMs}
+              progress={countdown.progress}
+              currentDeviceId={config.deviceId}
+              onAction={handleBreakAction}
+              onToggleGameMode={handleToggleGameMode}
+              onOpenQr={() => setQrOpen(true)}
+            />
+          </>
         )}
 
         {activeTab === 'stats' && (
