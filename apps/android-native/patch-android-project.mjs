@@ -73,17 +73,11 @@ const versionName = (process.env.ANDROID_VERSION_NAME || '1.3.2').trim();
 gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
 gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
 
-if (!gradle.includes('signingConfig signingConfigs.release')) {
-  gradle = gradle.replace(
-    /buildTypes\s*\{\s*release\s*\{/,
-    'buildTypes {\n        release {\n            signingConfig signingConfigs.release',
-  );
-}
-
-if (!gradle.includes('signingConfigs')) {
-  const signingBlock = `
+if (!gradle.includes('antiEyeRelease')) {
+  gradle += `
+android {
     signingConfigs {
-        release {
+        antiEyeRelease {
             def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (ksPath != null && file(ksPath).exists()) {
                 storeFile file(ksPath)
@@ -93,8 +87,13 @@ if (!gradle.includes('signingConfigs')) {
             }
         }
     }
-    buildTypes {`;
-  gradle = gradle.replace('buildTypes {', signingBlock);
+    buildTypes {
+        release {
+            signingConfig signingConfigs.antiEyeRelease
+        }
+    }
+}
+`;
 }
 
 fs.writeFileSync(appBuildGradle, gradle, 'utf8');
