@@ -48,10 +48,16 @@ function loadSavedTheme(): { seed: ThemeSeedId; mode: ThemeMode } {
 }
 
 export const App: React.FC = () => {
-  const isOverlayWindow = useMemo(() => {
+  const overlaySeed = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('mode') === 'overlay';
+    return {
+      isOverlay: params.get('mode') === 'overlay',
+      phase: (params.get('phase') as EyeStateSnapshot['phase'] | null) ?? null,
+      breakType: (params.get('breakType') as 'short' | 'long' | null) ?? null,
+      reminderMode: (params.get('reminderMode') as 'gentle' | 'strict' | null) ?? null,
+    };
   }, []);
+  const isOverlayWindow = overlaySeed.isOverlay;
 
   const [config, setConfig] = useState<LocalClientConfig>(() => loadClientConfig());
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -64,14 +70,25 @@ export const App: React.FC = () => {
   const [lanUrls, setLanUrls] = useState<string[]>([]);
   const [autoLaunch, setAutoLaunch] = useState(false);
 
-  const [eyeState, setEyeState] = useState<EyeStateSnapshot>(() => createInitialState());
-  const [settings, setSettings] = useState<UserSettings>(() => ({ ...DEFAULT_SETTINGS }));
+  const [eyeState, setEyeState] = useState<EyeStateSnapshot>(() => {
+    const base = createInitialState();
+    if (overlaySeed.isOverlay && (overlaySeed.phase === 'BREAK_DUE' || overlaySeed.phase === 'RESTING')) {
+      base.phase = overlaySeed.phase;
+      if (overlaySeed.breakType) base.currentBreakType = overlaySeed.breakType;
+    }
+    return base;
+  });
+  const [settings, setSettings] = useState<UserSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    ...(overlaySeed.reminderMode ? { reminderMode: overlaySeed.reminderMode } : {}),
+  }));
   const [devices, setDevices] = useState<DevicePresence[]>([]);
   const [stats, setStats] = useState<StatsSummary | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const clientRef = useRef<AntiEyeSyncClient | null>(null);
   const prevPhaseRef = useRef(eyeState.phase);
+  const lastAlertedVersionRef = useRef<number>(-1);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -158,13 +175,17 @@ export const App: React.FC = () => {
       },
       onBreakTrigger: ({ targetDeviceId, breakType, durationSec, state }) => {
         setEyeState(state);
-        const shouldAlertHere = !targetDeviceId || targetDeviceId === config.deviceId;
-        if (shouldAlertHere && !isOverlayWindow) {
+        const shouldAlertHere =
+          !targetDeviceId ||
+          targetDeviceId === config.deviceId ||
+          state.activeDeviceIds.includes(config.deviceId);
+        if (shouldAlertHere && !isOverlayWindow && lastAlertedVersionRef.current !== state.version) {
+          lastAlertedVersionRef.current = state.version;
           if (settingsRef.current.soundEnabled) {
             playChime('break_due');
           }
-          const title = breakType === 'long' ? '该长休息一下啦' : '20-20-20 护眼时间到';
-          const body = `请向 6 米外远眺 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`}，放松双眼。`;
+          const title = breakType === 'long' ? '该长休息一下啦！' : '20-20-20 护眼时间到！';
+          const body = `请点击「开始远眺」，向 6 米外凝望 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`} 放松双眼。`;
           showNativeBreakNotification(title, body);
         }
       },
@@ -227,10 +248,33 @@ export const App: React.FC = () => {
   const syncedNowMs = nowTick + clockOffsetMs;
   const countdown = computeCountdown(eyeState, settings, syncedNowMs);
 
-  // 监听状态跃迁：休息结束播放提示音 + 同步 Electron 托盘与多屏遮罩
+  // 监听状态跃迁：到点必提醒 + 休息结束播放提示音 + 同步 Electron 托盘与多屏遮罩
   useEffect(() => {
     if (isOverlayWindow) return;
     const prev = prevPhaseRef.current;
+
+    const shouldAlertThisDevice =
+      !eyeState.primaryDeviceId ||
+      eyeState.primaryDeviceId === config.deviceId ||
+      eyeState.activeDeviceIds.includes(config.deviceId);
+
+    // 兜底：若通过 state.updated 直接进入 BREAK_DUE，也确保发声 + 系统通知
+    if (
+      prev !== 'BREAK_DUE' &&
+      eyeState.phase === 'BREAK_DUE' &&
+      shouldAlertThisDevice &&
+      lastAlertedVersionRef.current !== eyeState.version
+    ) {
+      lastAlertedVersionRef.current = eyeState.version;
+      if (settings.soundEnabled) {
+        playChime('break_due');
+      }
+      const isLong = eyeState.currentBreakType === 'long';
+      const title = isLong ? '该长休息一下啦！' : '20-20-20 护眼时间到！';
+      const body = `请点击「开始远眺」，放松双眼 ${isLong ? `${Math.round(settings.longBreakSec / 60)} 分钟` : `${settings.shortBreakSec} 秒`}。`;
+      showNativeBreakNotification(title, body);
+    }
+
     if (prev === 'RESTING' && eyeState.phase !== 'RESTING') {
       if (settings.soundEnabled) {
         playChime('rest_complete');
@@ -242,20 +286,36 @@ export const App: React.FC = () => {
     if (window.antiEyeDesktop) {
       const shouldShowDesktopOverlay =
         eyeState.phase === 'RESTING' ||
-        (eyeState.phase === 'BREAK_DUE' &&
-          (!eyeState.primaryDeviceId || eyeState.primaryDeviceId === config.deviceId));
+        (eyeState.phase === 'BREAK_DUE' && shouldAlertThisDevice);
 
       if (shouldShowDesktopOverlay) {
         window.antiEyeDesktop.showBreakOverlay({
           phase: eyeState.phase,
           breakType: eyeState.currentBreakType,
           reminderMode: settings.reminderMode,
+          serverUrl: config.serverUrl,
+          syncKey: config.syncKey,
         });
       } else {
         window.antiEyeDesktop.hideBreakOverlay();
       }
     }
-  }, [eyeState.phase, eyeState.primaryDeviceId, eyeState.currentBreakType, settings.reminderMode, settings.soundEnabled, config.deviceId, isOverlayWindow, refreshStats]);
+  }, [
+    eyeState.phase,
+    eyeState.version,
+    eyeState.primaryDeviceId,
+    eyeState.activeDeviceIds,
+    eyeState.currentBreakType,
+    settings.reminderMode,
+    settings.soundEnabled,
+    settings.shortBreakSec,
+    settings.longBreakSec,
+    config.deviceId,
+    config.serverUrl,
+    config.syncKey,
+    isOverlayWindow,
+    refreshStats,
+  ]);
 
   // 更新 Electron 系统托盘文字
   useEffect(() => {
@@ -269,11 +329,14 @@ export const App: React.FC = () => {
   }, [eyeState.phase, Math.ceil(countdown.remainingMs / 1000), isOverlayWindow]);
 
   const handleBreakAction = useCallback((action: BreakActionType, snoozeSec?: number) => {
+    if (isOverlayWindow && window.antiEyeDesktop?.sendOverlayAction) {
+      window.antiEyeDesktop.sendOverlayAction(action, snoozeSec);
+    }
     clientRef.current?.sendBreakAction(action, snoozeSec);
     if (action === 'complete_rest' || action === 'skip') {
       window.setTimeout(() => refreshStats(), 500);
     }
-  }, [refreshStats]);
+  }, [isOverlayWindow, refreshStats]);
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -329,10 +392,11 @@ export const App: React.FC = () => {
   }
 
   const showInlineOverlay =
-    !isElectron &&
-    (eyeState.phase === 'RESTING' ||
-      (eyeState.phase === 'BREAK_DUE' &&
-        (!eyeState.primaryDeviceId || eyeState.primaryDeviceId === config.deviceId)));
+    eyeState.phase === 'RESTING' ||
+    (eyeState.phase === 'BREAK_DUE' &&
+      (!eyeState.primaryDeviceId ||
+        eyeState.primaryDeviceId === config.deviceId ||
+        eyeState.activeDeviceIds.includes(config.deviceId)));
 
   return (
     <>

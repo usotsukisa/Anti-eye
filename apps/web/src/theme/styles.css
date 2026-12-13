@@ -31,8 +31,21 @@ body,
 
 body.overlay-window,
 body.overlay-window #root {
-  background: transparent !important;
+  background: var(--md-surface) !important;
   overflow: hidden;
+}
+
+body.overlay-window .break-overlay-backdrop {
+  background: var(--md-surface);
+  backdrop-filter: none;
+  padding: 16px;
+}
+
+body.overlay-window .break-overlay-card {
+  box-shadow: none;
+  border: none;
+  max-width: 100%;
+  padding: 24px 20px;
 }
 
 button,

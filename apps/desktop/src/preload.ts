@@ -15,7 +15,16 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   updateTrayStatus: (payload: { phase: string; label: string; remainingText: string }) => {
     ipcRenderer.send('anti-eye:tray-status', payload);
   },
-  showBreakOverlay: (payload: { phase: string; breakType: string; reminderMode: string }) => {
+  notifyBreak: (payload: { title: string; body: string }) => {
+    ipcRenderer.send('anti-eye:notify-break', payload);
+  },
+  showBreakOverlay: (payload: {
+    phase: string;
+    breakType: string;
+    reminderMode: string;
+    serverUrl?: string;
+    syncKey?: string;
+  }) => {
     ipcRenderer.send('anti-eye:show-overlay', payload);
   },
   hideBreakOverlay: () => {

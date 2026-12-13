@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   app,
   ipcMain,
@@ -236,36 +237,85 @@ function createTray(): void {
   );
 }
 
-function showMultiMonitorOverlays(): void {
+function showWindowsBreakNotification(title: string, body: string): void {
+  if (Notification.isSupported()) {
+    const notif = new Notification({
+      title,
+      body,
+      icon: createTrayIcon('BREAK_DUE'),
+      urgency: 'critical',
+      silent: false,
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    notif.show();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.flashFrame(true);
+  }
+}
+
+function showMultiMonitorOverlays(payload?: {
+  phase?: string;
+  breakType?: string;
+  reminderMode?: string;
+  serverUrl?: string;
+  syncKey?: string;
+}): void {
+  const reminderMode = payload?.reminderMode === 'strict' ? 'strict' : 'gentle';
+  const baseUrl = process.env.ANTI_EYE_DEV_URL || serverUrl;
+  const url = new URL(`${baseUrl.replace(/\/+$/, '')}/`);
+  url.searchParams.set('mode', 'overlay');
+  if (payload?.phase) url.searchParams.set('phase', payload.phase);
+  if (payload?.breakType) url.searchParams.set('breakType', payload.breakType);
+  if (payload?.reminderMode) url.searchParams.set('reminderMode', payload.reminderMode);
+  if (payload?.serverUrl) url.searchParams.set('server', payload.serverUrl);
+  if (payload?.syncKey) url.searchParams.set('syncKey', payload.syncKey);
+  const overlayUrl = url.toString();
+
   if (overlayWindows.length > 0) {
     overlayWindows.forEach((w) => {
       if (!w.isDestroyed()) {
         w.show();
         w.setAlwaysOnTop(true, 'screen-saver');
+        w.moveTop();
+        w.focus();
       }
     });
     return;
   }
 
-  const baseUrl = process.env.ANTI_EYE_DEV_URL || serverUrl;
-  const overlayUrl = `${baseUrl.replace(/\/+$/, '')}/?mode=overlay`;
-  const displays = screen.getAllDisplays();
+  const displays = reminderMode === 'strict' ? screen.getAllDisplays() : [screen.getPrimaryDisplay()];
 
   for (const display of displays) {
+    const isStrict = reminderMode === 'strict';
+    const cardW = Math.min(560, display.workArea.width - 40);
+    const cardH = Math.min(540, display.workArea.height - 40);
+    const cardX = Math.round(display.workArea.x + (display.workArea.width - cardW) / 2);
+    const cardY = Math.round(display.workArea.y + (display.workArea.height - cardH) / 2);
+
     const win = new BrowserWindow({
-      x: display.bounds.x,
-      y: display.bounds.y,
-      width: display.bounds.width,
-      height: display.bounds.height,
+      x: isStrict ? display.bounds.x : cardX,
+      y: isStrict ? display.bounds.y : cardY,
+      width: isStrict ? display.bounds.width : cardW,
+      height: isStrict ? display.bounds.height : cardH,
       frame: false,
-      transparent: true,
+      transparent: false,
+      backgroundColor: '#101511',
+      opacity: isStrict ? 0.95 : 0.98,
       alwaysOnTop: true,
-      skipTaskbar: true,
+      skipTaskbar: false,
       resizable: false,
-      movable: false,
-      fullscreenable: false,
+      movable: !isStrict,
+      fullscreenable: isStrict,
       focusable: true,
-      hasShadow: false,
+      show: false,
+      title: 'Anti-Eye · 该休息啦！',
+      icon: createTrayIcon('BREAK_DUE'),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
@@ -274,6 +324,13 @@ function showMultiMonitorOverlays(): void {
     });
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show();
+        win.moveTop();
+        win.focus();
+      }
+    });
     win.loadURL(overlayUrl);
     overlayWindows.push(win);
   }
@@ -286,6 +343,9 @@ function hideMultiMonitorOverlays(): void {
     }
   }
   overlayWindows = [];
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.flashFrame(false);
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -308,14 +368,39 @@ function registerIpcHandlers(): void {
     idleThresholdSec = Math.max(15, Math.min(600, Number(idleSec) || 45));
   });
 
-  ipcMain.on('anti-eye:show-overlay', () => {
-    showMultiMonitorOverlays();
+  ipcMain.on('anti-eye:notify-break', (_e, payload: { title: string; body: string }) => {
+    showWindowsBreakNotification(payload.title, payload.body);
   });
+
+  ipcMain.on(
+    'anti-eye:show-overlay',
+    (
+      _e,
+      payload: {
+        phase?: string;
+        breakType?: string;
+        reminderMode?: string;
+        serverUrl?: string;
+        syncKey?: string;
+      },
+    ) => {
+      showMultiMonitorOverlays(payload);
+    },
+  );
 
   ipcMain.on('anti-eye:hide-overlay', () => {
     hideMultiMonitorOverlays();
   });
+
+  ipcMain.on('anti-eye:overlay-action', (_e, payload: { action: string; snoozeSec?: number }) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('anti-eye:tray-action', payload);
+    }
+  });
 }
+
+// Windows 10/11 必须设置 AppUserModelId，系统原生通知才不会被静默吞掉
+app.setAppUserModelId('com.antieye.desktop');
 
 // 单实例锁，防止重复启动多个托盘实例
 const gotLock = app.requestSingleInstanceLock();

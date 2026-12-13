@@ -283,15 +283,15 @@ class EyeGuardService : Service() {
                 }
                 "break.trigger" -> {
                     val targetId = json.optString("targetDeviceId", "")
-                    val shouldAlertHere = targetId.isEmpty() || targetId == deviceId
+                    val shouldAlertHere = isScreenActive || targetId.isEmpty() || targetId == deviceId
                     if (shouldAlertHere) {
                         val breakType = json.optString("breakType", "short")
                         val durationSec = json.optInt("durationSec", 20)
-                        val title = if (breakType == "long") "该长休息一下啦" else "20-20-20 护眼时间到"
+                        val title = if (breakType == "long") "该长休息一下啦！" else "20-20-20 护眼时间到！"
                         val body = if (breakType == "long") {
-                            "已连续用眼多轮，请离开屏幕休息 ${durationSec / 60} 分钟。"
+                            "请点击「立即远眺」，离开屏幕休息 ${durationSec / 60} 分钟。"
                         } else {
-                            "请向 6 米外远眺 $durationSec 秒，放松睫状肌。"
+                            "请点击「立即远眺」，向 6 米外凝望 $durationSec 秒放松双眼。"
                         }
                         showHighPriorityBreakNotification(title, body)
                     }
@@ -423,7 +423,9 @@ class EyeGuardService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPi)
             .setFullScreenIntent(openPi, true)
             .addAction(0, "立即远眺", restPi)

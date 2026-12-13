@@ -7,10 +7,13 @@ export interface DesktopBridgeApi {
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   setIdleThreshold: (idleSec: number) => Promise<void>;
   updateTrayStatus: (payload: { phase: EyePhase; label: string; remainingText: string }) => void;
+  notifyBreak?: (payload: { title: string; body: string }) => void;
   showBreakOverlay: (payload: {
     phase: EyePhase;
     breakType: 'short' | 'long';
     reminderMode: 'gentle' | 'strict';
+    serverUrl?: string;
+    syncKey?: string;
   }) => void;
   hideBreakOverlay: () => void;
   sendOverlayAction: (action: string, snoozeSec?: number) => void;
@@ -163,7 +166,11 @@ export function requestBrowserNotificationPermission(): void {
 
 export function showNativeBreakNotification(title: string, body: string): void {
   if (navigator.vibrate) {
-    navigator.vibrate([180, 90, 180]);
+    navigator.vibrate([220, 100, 220]);
+  }
+  if (window.antiEyeDesktop?.notifyBreak) {
+    window.antiEyeDesktop.notifyBreak({ title, body });
+    return;
   }
   if (window.Capacitor?.Plugins?.EyeGuard) {
     window.Capacitor.Plugins.EyeGuard.notifyBreak({ title, body }).catch(() => {});

@@ -12,6 +12,8 @@ import {
   applyDeviceActive,
   applyDeviceIdle,
   createInitialState,
+  getBreakDurationMs,
+  tickState,
 } from '@anti-eye/shared';
 import type { LocalClientConfig } from './platform';
 
@@ -44,6 +46,7 @@ export class AntiEyeSyncClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private offlineTickTimer: number | null = null;
   private reconnectAttempt = 0;
   private destroyed = false;
 
@@ -79,12 +82,14 @@ export class AntiEyeSyncClient {
     this.destroyed = false;
     this.openSocket();
     this.startHeartbeat();
+    this.startOfflineTickFallback();
   }
 
   disconnect(): void {
     this.destroyed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.offlineTickTimer) clearInterval(this.offlineTickTimer);
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();
@@ -238,6 +243,37 @@ export class AntiEyeSyncClient {
         }
       }
     }, 30_000);
+  }
+
+  /**
+   * 断网离线兜底滴答：离线时依然按本地状态机准时触发 BREAK_DUE 和休息倒计时结束
+   */
+  private startOfflineTickFallback(): void {
+    if (this.offlineTickTimer) clearInterval(this.offlineTickTimer);
+    this.offlineTickTimer = window.setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) return;
+      const nowMs = this.getSyncedNowMs();
+      const res = tickState(this.localState, this.localDevices, this.localSettings, nowMs);
+      if (res.changed) {
+        this.localState = res.state;
+        this.localDevices = res.devices;
+        if (res.breakTriggered) {
+          this.listeners.onBreakTrigger({
+            targetDeviceId: this.config.deviceId,
+            breakType: res.state.currentBreakType,
+            durationSec: Math.round(
+              getBreakDurationMs(res.state.currentBreakType, this.localSettings) / 1000,
+            ),
+            reminderMode: this.localSettings.reminderMode,
+            state: res.state,
+          });
+        }
+        this.listeners.onSnapshot({
+          state: res.state,
+          devices: res.devices,
+        });
+      }
+    }, 1000);
   }
 
   reportActive(): void {
