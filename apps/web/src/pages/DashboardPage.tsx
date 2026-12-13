@@ -32,6 +32,7 @@ interface DashboardPageProps {
   remainingMs: number;
   progress: number;
   currentDeviceId: string;
+  isDesktop: boolean;
   onAction: (action: BreakActionType, snoozeSec?: number) => void;
   onToggleGameMode: (enabled: boolean) => void;
   onOpenQr: () => void;
@@ -62,6 +63,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   remainingMs,
   progress,
   currentDeviceId,
+  isDesktop,
   onAction,
   onToggleGameMode,
   onOpenQr,
@@ -92,13 +94,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 : '对局期间不会弹窗打断你，若到点将在本局结束后提示。'}
             </span>
           </div>
-          <button
-            className="md3-btn md3-btn-outlined"
-            style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
-            onClick={() => onToggleGameMode(false)}
-          >
-            结束本局
-          </button>
+          {isDesktop && (
+            <button
+              className="md3-btn md3-btn-outlined"
+              style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+              onClick={() => onToggleGameMode(false)}
+            >
+              结束本局
+            </button>
+          )}
         </div>
       )}
 
@@ -157,14 +161,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               {isPaused ? '恢复计时' : '暂停'}
             </button>
 
-            <button
-              className={`md3-btn ${state.inGame ? 'md3-btn-tonal' : 'md3-btn-outlined'}`}
-              onClick={() => onToggleGameMode(!state.inGame)}
-              title="开启后对局期间不弹窗，结束游戏后再提醒"
-            >
-              <Gamepad2 size={17} />
-              {state.inGame ? '退出游戏防打扰' : '游戏防打扰'}
-            </button>
+            {isDesktop && (
+              <button
+                className={`md3-btn ${state.inGame ? 'md3-btn-tonal' : 'md3-btn-outlined'}`}
+                onClick={() => onToggleGameMode(!state.inGame)}
+                title="开启后对局期间不弹窗，结束游戏后再提醒"
+              >
+                <Gamepad2 size={17} />
+                {state.inGame ? '退出游戏防打扰' : '游戏防打扰'}
+              </button>
+            )}
 
             <button
               className="md3-btn md3-btn-text"

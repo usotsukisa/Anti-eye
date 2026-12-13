@@ -95,6 +95,11 @@ export const App: React.FC = () => {
   settingsRef.current = settings;
 
   const isElectron = Boolean(window.antiEyeDesktop?.isElectron);
+  const isDesktop =
+    isElectron ||
+    config.platform === 'windows' ||
+    config.platform === 'macos' ||
+    config.platform === 'linux';
 
   // 应用 MD3 主题
   useEffect(() => {
@@ -516,6 +521,7 @@ export const App: React.FC = () => {
               remainingMs={countdown.remainingMs}
               progress={countdown.progress}
               currentDeviceId={config.deviceId}
+              isDesktop={isDesktop}
               onAction={handleBreakAction}
               onToggleGameMode={handleToggleGameMode}
               onOpenQr={() => setQrOpen(true)}
@@ -550,6 +556,7 @@ export const App: React.FC = () => {
             themeMode={theme.mode}
             onChangeTheme={handleThemeChange}
             isElectron={isElectron}
+            isDesktop={isDesktop}
             autoLaunch={autoLaunch}
             onToggleAutoLaunch={handleToggleAutoLaunch}
           />
