@@ -6,12 +6,24 @@ export interface DesktopBridgeApi {
   getServerInfo: () => Promise<{ serverUrl: string; lanUrls: string[]; port: number; autoLaunch: boolean }>;
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   setIdleThreshold: (idleSec: number) => Promise<void>;
-  updateTrayStatus: (payload: { phase: EyePhase; label: string; remainingText: string }) => void;
+  setGameDetectorConfig?: (cfg: {
+    autoDetect: boolean;
+    resumeDelaySec: number;
+    gameProcesses: string[];
+  }) => Promise<void>;
+  setManualGameMode?: (enabled: boolean) => Promise<boolean>;
+  updateTrayStatus: (payload: {
+    phase: EyePhase;
+    label: string;
+    remainingText: string;
+    inGame?: boolean;
+  }) => void;
   notifyBreak?: (payload: { title: string; body: string }) => void;
   showBreakOverlay: (payload: {
     phase: EyePhase;
     breakType: 'short' | 'long';
     reminderMode: 'gentle' | 'strict';
+    afterGame?: boolean;
     serverUrl?: string;
     syncKey?: string;
   }) => void;
@@ -19,6 +31,7 @@ export interface DesktopBridgeApi {
   sendOverlayAction: (action: string, snoozeSec?: number) => void;
   onActivityChange: (cb: (ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => void) => () => void;
   onTrayAction: (cb: (ev: { action: string; snoozeSec?: number }) => void) => () => void;
+  onGameStateChange?: (cb: (ev: { inGame: boolean; gameName: string | null; source: string }) => void) => () => void;
 }
 
 export interface CapacitorEyeGuardPlugin {

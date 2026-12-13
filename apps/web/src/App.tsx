@@ -55,6 +55,7 @@ export const App: React.FC = () => {
       phase: (params.get('phase') as EyeStateSnapshot['phase'] | null) ?? null,
       breakType: (params.get('breakType') as 'short' | 'long' | null) ?? null,
       reminderMode: (params.get('reminderMode') as 'gentle' | 'strict' | null) ?? null,
+      afterGame: params.get('afterGame') === '1',
     };
   }, []);
   const isOverlayWindow = overlaySeed.isOverlay;
@@ -62,6 +63,7 @@ export const App: React.FC = () => {
   const [config, setConfig] = useState<LocalClientConfig>(() => loadClientConfig());
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [qrOpen, setQrOpen] = useState(false);
+  const [afterGameNotice, setAfterGameNotice] = useState<boolean>(overlaySeed.afterGame);
 
   const [theme, setTheme] = useState(loadSavedTheme);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
@@ -173,8 +175,10 @@ export const App: React.FC = () => {
         setDevices(nextDevices);
         if (urls && urls.length > 0) setLanUrls(urls);
       },
-      onBreakTrigger: ({ targetDeviceId, breakType, durationSec, state }) => {
+      onBreakTrigger: ({ targetDeviceId, breakType, durationSec, afterGame, state }) => {
         setEyeState(state);
+        if (state.inGame || state.breakDeferredByGame) return;
+        setAfterGameNotice(Boolean(afterGame));
         const shouldAlertHere =
           !targetDeviceId ||
           targetDeviceId === config.deviceId ||
@@ -184,7 +188,11 @@ export const App: React.FC = () => {
           if (settingsRef.current.soundEnabled) {
             playChime('break_due');
           }
-          const title = breakType === 'long' ? '该长休息一下啦！' : '20-20-20 护眼时间到！';
+          const title = afterGame
+            ? '🎮 刚打完一局游戏，该护眼休息啦！'
+            : breakType === 'long'
+              ? '该长休息一下啦！'
+              : '20-20-20 护眼时间到！';
           const body = `请点击「开始远眺」，向 6 米外凝望 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`} 放松双眼。`;
           showNativeBreakNotification(title, body);
         }
@@ -222,6 +230,26 @@ export const App: React.FC = () => {
     return stop;
   }, [settings.idleDetectSec, isOverlayWindow]);
 
+  // 同步游戏检测器配置至 Windows Electron 主进程
+  useEffect(() => {
+    if (isOverlayWindow || !window.antiEyeDesktop?.setGameDetectorConfig) return;
+    window.antiEyeDesktop
+      .setGameDetectorConfig({
+        autoDetect: settings.gameModeAutoDetect,
+        resumeDelaySec: settings.gameResumeDelaySec,
+        gameProcesses: settings.gameProcesses || [],
+      })
+      .catch(() => {});
+  }, [settings.gameModeAutoDetect, settings.gameResumeDelaySec, settings.gameProcesses, isOverlayWindow]);
+
+  // 监听 Windows 自动/手动游戏状态变化并同步至全局状态机
+  useEffect(() => {
+    if (isOverlayWindow || !window.antiEyeDesktop?.onGameStateChange) return;
+    return window.antiEyeDesktop.onGameStateChange((ev) => {
+      clientRef.current?.reportGameState(ev.inGame, ev.gameName);
+    });
+  }, [isOverlayWindow]);
+
   // 监听 Electron 系统托盘快捷操作（如右键托盘「立即休息」「推迟 5 分钟」）
   useEffect(() => {
     if (!window.antiEyeDesktop || isOverlayWindow) return;
@@ -254,11 +282,13 @@ export const App: React.FC = () => {
     const prev = prevPhaseRef.current;
 
     const shouldAlertThisDevice =
-      !eyeState.primaryDeviceId ||
-      eyeState.primaryDeviceId === config.deviceId ||
-      eyeState.activeDeviceIds.includes(config.deviceId);
+      !eyeState.inGame &&
+      !eyeState.breakDeferredByGame &&
+      (!eyeState.primaryDeviceId ||
+        eyeState.primaryDeviceId === config.deviceId ||
+        eyeState.activeDeviceIds.includes(config.deviceId));
 
-    // 兜底：若通过 state.updated 直接进入 BREAK_DUE，也确保发声 + 系统通知
+    // 兜底：若通过 state.updated 直接进入 BREAK_DUE（且不在游戏中），也确保发声 + 系统通知
     if (
       prev !== 'BREAK_DUE' &&
       eyeState.phase === 'BREAK_DUE' &&
@@ -270,9 +300,17 @@ export const App: React.FC = () => {
         playChime('break_due');
       }
       const isLong = eyeState.currentBreakType === 'long';
-      const title = isLong ? '该长休息一下啦！' : '20-20-20 护眼时间到！';
+      const title = afterGameNotice
+        ? '🎮 刚打完一局游戏，该护眼休息啦！'
+        : isLong
+          ? '该长休息一下啦！'
+          : '20-20-20 护眼时间到！';
       const body = `请点击「开始远眺」，放松双眼 ${isLong ? `${Math.round(settings.longBreakSec / 60)} 分钟` : `${settings.shortBreakSec} 秒`}。`;
       showNativeBreakNotification(title, body);
+    }
+
+    if (eyeState.phase !== 'BREAK_DUE' && eyeState.phase !== 'RESTING') {
+      setAfterGameNotice(false);
     }
 
     if (prev === 'RESTING' && eyeState.phase !== 'RESTING') {
@@ -285,14 +323,17 @@ export const App: React.FC = () => {
 
     if (window.antiEyeDesktop) {
       const shouldShowDesktopOverlay =
-        eyeState.phase === 'RESTING' ||
-        (eyeState.phase === 'BREAK_DUE' && shouldAlertThisDevice);
+        !eyeState.inGame &&
+        !eyeState.breakDeferredByGame &&
+        (eyeState.phase === 'RESTING' ||
+          (eyeState.phase === 'BREAK_DUE' && shouldAlertThisDevice));
 
       if (shouldShowDesktopOverlay) {
         window.antiEyeDesktop.showBreakOverlay({
           phase: eyeState.phase,
           breakType: eyeState.currentBreakType,
           reminderMode: settings.reminderMode,
+          afterGame: afterGameNotice,
           serverUrl: config.serverUrl,
           syncKey: config.syncKey,
         });
@@ -303,9 +344,12 @@ export const App: React.FC = () => {
   }, [
     eyeState.phase,
     eyeState.version,
+    eyeState.inGame,
+    eyeState.breakDeferredByGame,
     eyeState.primaryDeviceId,
     eyeState.activeDeviceIds,
     eyeState.currentBreakType,
+    afterGameNotice,
     settings.reminderMode,
     settings.soundEnabled,
     settings.shortBreakSec,
@@ -325,8 +369,9 @@ export const App: React.FC = () => {
       phase: eyeState.phase,
       label: meta.label,
       remainingText: formatMmSs(countdown.remainingMs),
+      inGame: eyeState.inGame,
     });
-  }, [eyeState.phase, Math.ceil(countdown.remainingMs / 1000), isOverlayWindow]);
+  }, [eyeState.phase, eyeState.inGame, Math.ceil(countdown.remainingMs / 1000), isOverlayWindow]);
 
   const handleBreakAction = useCallback((action: BreakActionType, snoozeSec?: number) => {
     if (isOverlayWindow && window.antiEyeDesktop?.sendOverlayAction) {
@@ -376,9 +421,21 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const handleToggleGameMode = useCallback((enabled: boolean) => {
+    if (window.antiEyeDesktop?.setManualGameMode) {
+      window.antiEyeDesktop.setManualGameMode(enabled).catch(() => {});
+    } else {
+      clientRef.current?.reportGameState(enabled, enabled ? '手动游戏模式' : null);
+    }
+  }, []);
+
   // 独立多屏透明遮罩窗口模式（由 Windows Electron 拉起）
   if (isOverlayWindow) {
-    if (eyeState.phase !== 'BREAK_DUE' && eyeState.phase !== 'RESTING') {
+    if (
+      eyeState.inGame ||
+      eyeState.breakDeferredByGame ||
+      (eyeState.phase !== 'BREAK_DUE' && eyeState.phase !== 'RESTING')
+    ) {
       return null;
     }
     return (
@@ -386,17 +443,20 @@ export const App: React.FC = () => {
         state={eyeState}
         settings={settings}
         remainingMs={countdown.remainingMs}
+        afterGame={afterGameNotice}
         onAction={handleBreakAction}
       />
     );
   }
 
   const showInlineOverlay =
-    eyeState.phase === 'RESTING' ||
-    (eyeState.phase === 'BREAK_DUE' &&
-      (!eyeState.primaryDeviceId ||
-        eyeState.primaryDeviceId === config.deviceId ||
-        eyeState.activeDeviceIds.includes(config.deviceId)));
+    !eyeState.inGame &&
+    !eyeState.breakDeferredByGame &&
+    (eyeState.phase === 'RESTING' ||
+      (eyeState.phase === 'BREAK_DUE' &&
+        (!eyeState.primaryDeviceId ||
+          eyeState.primaryDeviceId === config.deviceId ||
+          eyeState.activeDeviceIds.includes(config.deviceId))));
 
   return (
     <>
@@ -421,6 +481,7 @@ export const App: React.FC = () => {
             progress={countdown.progress}
             currentDeviceId={config.deviceId}
             onAction={handleBreakAction}
+            onToggleGameMode={handleToggleGameMode}
             onOpenQr={() => setQrOpen(true)}
           />
         )}
@@ -463,6 +524,7 @@ export const App: React.FC = () => {
           state={eyeState}
           settings={settings}
           remainingMs={countdown.remainingMs}
+          afterGame={afterGameNotice}
           onAction={handleBreakAction}
         />
       )}

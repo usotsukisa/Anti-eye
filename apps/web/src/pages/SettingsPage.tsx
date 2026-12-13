@@ -1,6 +1,6 @@
-import React from 'react';
-import { Bell, Monitor, Moon, Palette, Shield, Sliders, Sun, Volume2 } from 'lucide-react';
-import type { UserSettings } from '@anti-eye/shared';
+import React, { useEffect, useState } from 'react';
+import { Bell, Gamepad2, Monitor, Moon, Palette, RotateCcw, Shield, Sliders, Sun, Volume2 } from 'lucide-react';
+import { DEFAULT_GAME_PROCESSES, type UserSettings } from '@anti-eye/shared';
 import { MD3_PALETTES, ThemeMode, ThemeSeedId } from '../theme/md3';
 
 interface SettingsPageProps {
@@ -47,6 +47,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   autoLaunch,
   onToggleAutoLaunch,
 }) => {
+  const [gameListText, setGameListText] = useState(() => (settings.gameProcesses || []).join(', '));
+
+  useEffect(() => {
+    setGameListText((settings.gameProcesses || []).join(', '));
+  }, [settings.gameProcesses]);
+
+  const commitGameProcesses = () => {
+    const parsed = gameListText
+      .split(/[,，\n]+/)
+      .map((s) => s.trim().replace(/\.exe$/i, ''))
+      .filter(Boolean);
+    onUpdateSettings({ gameProcesses: parsed });
+  };
+
   return (
     <>
       {/* 一键护眼预设 */}
@@ -229,6 +243,72 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             />
           </div>
         )}
+      </section>
+
+      {/* 游戏防打扰（一局结束后自动弹出提醒） */}
+      <section className="md3-card-elevated">
+        <div className="md3-card-header">
+          <div className="md3-card-title">
+            <Gamepad2 size={18} color="var(--md-primary)" />
+            游戏防打扰（局后提醒）
+          </div>
+          <button
+            className="md3-btn md3-btn-text"
+            style={{ height: 32, fontSize: 12.5 }}
+            onClick={() => onUpdateSettings({ gameProcesses: [...DEFAULT_GAME_PROCESSES] })}
+          >
+            <RotateCcw size={14} />
+            恢复默认游戏名单
+          </button>
+        </div>
+
+        <div className="setting-row">
+          <div>
+            <div style={{ fontWeight: 500 }}>自动识别全屏游戏与游戏进程</div>
+            <div className="md3-muted">
+              检测到 Direct3D 全屏、无边框全屏或下方名单中的游戏时，暂缓弹窗，待一局游戏结束退出后再提示休息
+            </div>
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.gameModeAutoDetect}
+            className={`md3-switch ${settings.gameModeAutoDetect ? 'checked' : ''}`}
+            onClick={() => onUpdateSettings({ gameModeAutoDetect: !settings.gameModeAutoDetect })}
+          />
+        </div>
+
+        <div className="setting-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>退出游戏后延迟弹出提醒（防止对局中快速 Alt+Tab 误弹窗）</span>
+            <strong>{settings.gameResumeDelaySec} 秒</strong>
+          </div>
+          <input
+            type="range"
+            className="md3-slider"
+            min={0}
+            max={15}
+            step={1}
+            value={settings.gameResumeDelaySec}
+            onChange={(e) => onUpdateSettings({ gameResumeDelaySec: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="setting-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>游戏进程识别名单（支持窗口化/无边框游戏，逗号分隔，无需写 .exe）</span>
+          </div>
+          <textarea
+            className="md3-input"
+            style={{ height: 84, padding: '10px 14px', resize: 'vertical', lineHeight: 1.5 }}
+            value={gameListText}
+            onChange={(e) => setGameListText(e.target.value)}
+            onBlur={commitGameProcesses}
+            placeholder="例如：League of Legends, VALORANT-Win64-Shipping, cs2, GenshinImpact"
+          />
+          <span className="md3-muted">
+            已内置 LOL 对局进程（结算返回大厅自动弹窗）、Valorant、CS2、Dota2、原神、星铁、PUBG、Apex、守望先锋、永劫无间、三角洲行动、黑神话悟空等常见游戏，失去焦点自动保存。
+          </span>
+        </div>
       </section>
 
       {/* Material Design 3 主题配色工作室 */}

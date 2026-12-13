@@ -5,6 +5,7 @@ import {
   applyBreakAction,
   applyDeviceActive,
   applyDeviceIdle,
+  applyGameState,
   createInitialState,
   mergeActivityIntervals,
   tickState,
@@ -200,5 +201,54 @@ describe('Anti-Eye Global Eye-Strain State Machine', () => {
     assert.equal(res.intervals.length, 2);
     assert.equal(res.totalMs, 1_200_000); // 15min + 5min = 20min，而非 25min
     assert.equal(res.longestMs, 900_000);
+  });
+
+  it('游戏防打扰：对局期间到点不弹窗，一局游戏结束后立即触发提醒', () => {
+    const t0 = 1_700_000_000_000;
+    let state = createInitialState(t0);
+    let devices: DevicePresence[] = [];
+
+    ({ state, devices } = applyDeviceActive(state, devices, settings, {
+      deviceId: 'pc-1',
+      deviceName: 'Windows PC',
+      platform: 'windows',
+      nowMs: t0,
+      leaseMs: 2_000_000,
+    }));
+
+    // 10 分钟后进入一局游戏（例如英雄联盟对局）
+    const t10 = t0 + 10 * 60_000;
+    const enterGame = applyGameState(state, devices, settings, {
+      deviceId: 'pc-1',
+      inGame: true,
+      gameName: 'League of Legends',
+      nowMs: t10,
+    });
+    state = enterGame.state;
+    devices = enterGame.devices;
+    assert.equal(state.inGame, true);
+    assert.equal(state.gameName, 'League of Legends');
+
+    // 20 分钟用眼时间到（仍在对局中）-> 应暂缓提醒，不打扰！
+    const t20 = t0 + 20 * 60_000;
+    const midGameTick = tickState(state, devices, settings, t20);
+    state = midGameTick.state;
+    devices = midGameTick.devices;
+    assert.equal(state.phase, 'BREAK_DUE');
+    assert.equal(state.breakDeferredByGame, true);
+    assert.equal(midGameTick.breakTriggered, false);
+
+    // 32 分钟对局结束退出全屏/对局进程 -> 立刻弹出局后休息提醒！
+    const t32 = t0 + 32 * 60_000;
+    const exitGame = applyGameState(state, devices, settings, {
+      deviceId: 'pc-1',
+      inGame: false,
+      gameName: null,
+      nowMs: t32,
+    });
+    assert.equal(exitGame.state.inGame, false);
+    assert.equal(exitGame.state.breakDeferredByGame, false);
+    assert.equal(exitGame.breakTriggered, true);
+    assert.equal(exitGame.afterGame, true);
   });
 });

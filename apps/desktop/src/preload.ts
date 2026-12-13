@@ -12,7 +12,10 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   getServerInfo: () => ipcRenderer.invoke('anti-eye:get-server-info'),
   setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
   setIdleThreshold: (idleSec: number) => ipcRenderer.invoke('anti-eye:set-idle-threshold', idleSec),
-  updateTrayStatus: (payload: { phase: string; label: string; remainingText: string }) => {
+  setGameDetectorConfig: (cfg: { autoDetect: boolean; resumeDelaySec: number; gameProcesses: string[] }) =>
+    ipcRenderer.invoke('anti-eye:set-game-config', cfg),
+  setManualGameMode: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-manual-game', enabled),
+  updateTrayStatus: (payload: { phase: string; label: string; remainingText: string; inGame?: boolean }) => {
     ipcRenderer.send('anti-eye:tray-status', payload);
   },
   notifyBreak: (payload: { title: string; body: string }) => {
@@ -42,5 +45,10 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
     const listener = (_e: unknown, ev: { action: string; snoozeSec?: number }) => cb(ev);
     ipcRenderer.on('anti-eye:tray-action', listener);
     return () => ipcRenderer.removeListener('anti-eye:tray-action', listener);
+  },
+  onGameStateChange: (cb: (ev: { inGame: boolean; gameName: string | null; source: string }) => void) => {
+    const listener = (_e: unknown, ev: { inGame: boolean; gameName: string | null; source: string }) => cb(ev);
+    ipcRenderer.on('anti-eye:game-state-change', listener);
+    return () => ipcRenderer.removeListener('anti-eye:game-state-change', listener);
   },
 });

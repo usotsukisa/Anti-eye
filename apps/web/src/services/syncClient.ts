@@ -11,6 +11,7 @@ import {
   applyBreakAction,
   applyDeviceActive,
   applyDeviceIdle,
+  applyGameState,
   createInitialState,
   getBreakDurationMs,
   tickState,
@@ -34,6 +35,7 @@ export interface SyncClientListeners {
     breakType: 'short' | 'long';
     durationSec: number;
     reminderMode: 'gentle' | 'strict';
+    afterGame?: boolean;
     state: EyeStateSnapshot;
   }) => void;
 }
@@ -205,6 +207,7 @@ export class AntiEyeSyncClient {
         breakType: msg.breakType,
         durationSec: msg.durationSec,
         reminderMode: msg.reminderMode,
+        afterGame: msg.afterGame,
         state: msg.state,
       });
     }
@@ -338,6 +341,42 @@ export class AntiEyeSyncClient {
       this.localState = res.state;
       this.localDevices = res.devices;
       this.listeners.onSnapshot({ state: res.state, devices: res.devices });
+    }
+  }
+
+  reportGameState(inGame: boolean, gameName: string | null): void {
+    const nowMs = this.getSyncedNowMs();
+    const sent = this.sendRaw({
+      type: 'device.game_state',
+      deviceId: this.config.deviceId,
+      inGame,
+      gameName,
+      clientTsMs: nowMs,
+    });
+    if (!sent) {
+      const res = applyGameState(this.localState, this.localDevices, this.localSettings, {
+        deviceId: this.config.deviceId,
+        inGame,
+        gameName,
+        nowMs,
+      });
+      if (res.changed) {
+        this.localState = res.state;
+        this.localDevices = res.devices;
+        if (res.breakTriggered) {
+          this.listeners.onBreakTrigger({
+            targetDeviceId: this.config.deviceId,
+            breakType: res.state.currentBreakType,
+            durationSec: Math.round(
+              getBreakDurationMs(res.state.currentBreakType, this.localSettings) / 1000,
+            ),
+            reminderMode: this.localSettings.reminderMode,
+            afterGame: res.afterGame,
+            state: res.state,
+          });
+        }
+        this.listeners.onSnapshot({ state: res.state, devices: res.devices });
+      }
     }
   }
 

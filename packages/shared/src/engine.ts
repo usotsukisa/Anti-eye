@@ -11,6 +11,31 @@ import {
 
 export const DEFAULT_LEASE_MS = 90_000; // 活跃设备租约 90s（客户端每 30-45s 续期）
 
+export const DEFAULT_GAME_PROCESSES: string[] = [
+  'League of Legends',
+  'VALORANT-Win64-Shipping',
+  'cs2',
+  'dota2',
+  'GenshinImpact',
+  'StarRail',
+  'ZenlessZoneZero',
+  'Client-Win64-Shipping',
+  'TslGame',
+  'r5apex',
+  'Overwatch',
+  'NarakaBladepoint',
+  'DeltaForceClient-Win64-Shipping',
+  'b1-Win64-Shipping',
+  'eldenring',
+  'Cyberpunk2077',
+  'GTA5',
+  'Minecraft.Windows',
+  'Wow',
+  'ffxiv_dx11',
+  'MonsterHunterWilds',
+  'Palworld-Win64-Shipping',
+];
+
 export const DEFAULT_SETTINGS: UserSettings = {
   workDurationSec: 20 * 60,     // 20 分钟
   shortBreakSec: 20,            // 20 秒
@@ -23,6 +48,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   dndEnabled: false,
   dndStart: '23:00',
   dndEnd: '07:30',
+  gameModeAutoDetect: true,
+  gameResumeDelaySec: 3,
+  gameProcesses: [...DEFAULT_GAME_PROCESSES],
   updatedAtMs: 0,
 };
 
@@ -42,6 +70,9 @@ export function createInitialState(nowMs: number = Date.now()): EyeStateSnapshot
     primaryDevicePlatform: null,
     lastHandoff: null,
     activeDeviceIds: [],
+    inGame: false,
+    gameName: null,
+    breakDeferredByGame: false,
     version: 1,
     updatedAtMs: nowMs,
   };
@@ -203,6 +234,7 @@ export interface TransitionResult {
   state: EyeStateSnapshot;
   devices: DevicePresence[];
   breakTriggered?: boolean;
+  afterGame?: boolean;
   breakRecord?: Omit<BreakRecord, 'id'>;
   changed: boolean;
 }
@@ -467,6 +499,7 @@ export function applyBreakAction(
 
   const state: EyeStateSnapshot = {
     ...prevState,
+    breakDeferredByGame: false,
     updatedAtMs: nowMs,
     version: prevState.version + 1,
   };
@@ -611,6 +644,61 @@ export function applyBreakAction(
 }
 
 /**
+ * 游戏防打扰状态切换：
+ * - 进入游戏：标记 inGame=true，不中断用眼累计，但暂缓所有弹窗提醒；
+ * - 结束一局游戏（退出全屏/游戏进程/手动关闭）：若本局期间已经到达休息时间，立刻触发局后提醒！
+ */
+export function applyGameState(
+  prevState: EyeStateSnapshot,
+  prevDevices: DevicePresence[],
+  _settings: UserSettings,
+  input: {
+    deviceId: string;
+    inGame: boolean;
+    gameName: string | null;
+    nowMs: number;
+  },
+): TransitionResult {
+  const devices = prevDevices.map((d) => ({ ...d }));
+  const nextName = input.inGame ? input.gameName || '全屏游戏' : null;
+
+  if (prevState.inGame === input.inGame && prevState.gameName === nextName) {
+    return { state: prevState, devices, changed: false };
+  }
+
+  const state: EyeStateSnapshot = {
+    ...prevState,
+    inGame: input.inGame,
+    gameName: nextName,
+    updatedAtMs: input.nowMs,
+    version: prevState.version + 1,
+  };
+
+  if (input.inGame) {
+    if (prevState.phase === 'BREAK_DUE') {
+      state.breakDeferredByGame = true;
+    }
+    return { state, devices, changed: true };
+  }
+
+  // 刚结束一局游戏！检查是否有暂缓的休息提醒
+  if (prevState.breakDeferredByGame || prevState.phase === 'BREAK_DUE') {
+    state.breakDeferredByGame = false;
+    state.phase = 'BREAK_DUE';
+    return {
+      state,
+      devices,
+      breakTriggered: true,
+      afterGame: true,
+      changed: true,
+    };
+  }
+
+  state.breakDeferredByGame = false;
+  return { state, devices, changed: true };
+}
+
+/**
  * 服务端定时滴答推进：处理租约过期、到点触发休息、休息倒计时自动结束
  */
 export function tickState(
@@ -653,31 +741,35 @@ export function tickState(
       changed = true;
     } else {
       const effectiveMs = computeEffectiveActiveMs(state, nowMs);
+      const deferNow = state.inGame;
       state = {
         ...state,
         phase: 'BREAK_DUE',
         accumulatedActiveMs: effectiveMs,
         activeSegmentStartMs: null,
         currentBreakType: getNextBreakType(state.cycleCount, settings),
+        breakDeferredByGame: deferNow,
         version: state.version + 1,
         updatedAtMs: nowMs,
       };
       changed = true;
-      breakTriggered = true;
+      breakTriggered = !deferNow;
     }
   }
 
   // 3. 处于 SNOOZED 且推迟到期 -> BREAK_DUE
   if (state.phase === 'SNOOZED' && state.snoozeUntilMs !== null && nowMs >= state.snoozeUntilMs) {
+    const deferNow = state.inGame;
     state = {
       ...state,
       phase: 'BREAK_DUE',
       snoozeUntilMs: null,
+      breakDeferredByGame: deferNow,
       version: state.version + 1,
       updatedAtMs: nowMs,
     };
     changed = true;
-    breakTriggered = true;
+    breakTriggered = !deferNow;
   }
 
   // 4. 处于 RESTING 且休息倒计时完成 -> 自动进入下一轮

@@ -14,6 +14,7 @@ import {
   applyBreakAction,
   applyDeviceActive,
   applyDeviceIdle,
+  applyGameState,
   getBreakDurationMs,
   tickState,
 } from '@anti-eye/shared';
@@ -285,6 +286,43 @@ export class EyeStateArbiter {
 
     if (msg.type === 'break.action') {
       this.performBreakAction(room.roomId, msg.deviceId, msg.action, msg.snoozeSec, nowMs);
+      return;
+    }
+
+    if (msg.type === 'device.game_state') {
+      const res = applyGameState(room.state, room.devices, room.settings, {
+        deviceId: msg.deviceId,
+        inGame: Boolean(msg.inGame),
+        gameName: msg.gameName ?? null,
+        nowMs,
+      });
+      if (res.changed) {
+        room.state = res.state;
+        room.devices = res.devices;
+        this.persistRoom(room);
+
+        if (res.breakTriggered) {
+          this.broadcast(room, {
+            type: 'break.trigger',
+            serverTimeMs: nowMs,
+            targetDeviceId: room.state.primaryDeviceId,
+            breakType: room.state.currentBreakType,
+            durationSec: Math.round(
+              getBreakDurationMs(room.state.currentBreakType, room.settings) / 1000,
+            ),
+            reminderMode: room.settings.reminderMode,
+            afterGame: res.afterGame,
+            state: room.state,
+          });
+        }
+
+        this.broadcast(room, {
+          type: 'state.updated',
+          serverTimeMs: nowMs,
+          state: room.state,
+          devices: this.enrichDevices(room),
+        });
+      }
     }
   }
 
@@ -346,6 +384,13 @@ export class EyeStateArbiter {
     merged.cyclesPerLongBreak = Math.max(1, Math.min(12, Math.round(merged.cyclesPerLongBreak)));
     merged.autoResetIdleSec = Math.max(10, Math.min(600, Math.round(merged.autoResetIdleSec)));
     merged.idleDetectSec = Math.max(15, Math.min(600, Math.round(merged.idleDetectSec)));
+    merged.gameResumeDelaySec = Math.max(0, Math.min(30, Math.round(merged.gameResumeDelaySec ?? 3)));
+    if (Array.isArray(merged.gameProcesses)) {
+      merged.gameProcesses = merged.gameProcesses
+        .map((p) => String(p).trim().replace(/\.exe$/i, ''))
+        .filter(Boolean)
+        .slice(0, 100);
+    }
 
     room.settings = merged;
     this.store.saveSettings(roomId, merged);

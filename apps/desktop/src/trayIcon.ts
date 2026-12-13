@@ -35,6 +35,7 @@ export function createTrayIcon(phase: string): NativeImage {
     SNOOZED: [180, 120, 30],   // Warm Amber
     PAUSED: [110, 120, 115],   // Muted Slate
     IDLE: [90, 112, 98],       // Soft Sage Slate
+    IN_GAME: [103, 80, 164],   // Calm Game Lavender
   };
 
   const [bgR, bgG, bgB] = colors[phase] ?? colors.ACTIVE;

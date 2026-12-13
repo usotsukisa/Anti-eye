@@ -10,6 +10,7 @@ import {
   powerMonitor,
   screen,
 } from 'electron';
+import { GameStateEvent, WindowsGameDetector } from './gameDetector';
 import { createTrayIcon } from './trayIcon';
 
 interface ServerHandleLike {
@@ -33,6 +34,9 @@ let isDesktopActive = true;
 let isScreenLocked = false;
 let idlePollTimer: NodeJS.Timeout | null = null;
 let currentTrayPhase = 'ACTIVE';
+let gameDetector: WindowsGameDetector | null = null;
+let isCurrentlyInGame = false;
+let rebuildTrayMenuFn: ((statusLine?: string) => void) | null = null;
 
 // 使用原生动态 import() 加载 ESM 同步服务包，避开 TS CommonJS 改写
 const dynamicImport = new Function('specifier', 'return import(specifier)') as <T>(
@@ -159,6 +163,9 @@ function createMainWindow(): void {
 
   mainWindow.webContents.on('did-finish-load', () => {
     sendActivityToMain(isDesktopActive, Date.now(), 'window_ready');
+    if (gameDetector) {
+      mainWindow?.webContents.send('anti-eye:game-state-change', gameDetector.getCurrentState());
+    }
   });
 
   mainWindow.on('close', (e) => {
@@ -200,6 +207,16 @@ function createTray(): void {
             action: currentTrayPhase === 'PAUSED' ? 'resume' : 'pause',
           }),
       },
+      {
+        label: gameDetector?.isManualOverride()
+          ? '🎮 关闭手动游戏防打扰（立即检查局后提醒）'
+          : '🎮 开启游戏防打扰（本局结束后提醒）',
+        click: () => {
+          if (!gameDetector) return;
+          gameDetector.setManualOverride(!gameDetector.isManualOverride());
+          rebuildMenu();
+        },
+      },
       { type: 'separator' },
       {
         label: '退出 Anti-Eye',
@@ -212,6 +229,7 @@ function createTray(): void {
     tray?.setContextMenu(menu);
   };
 
+  rebuildTrayMenuFn = rebuildMenu;
   rebuildMenu();
 
   tray.on('click', () => {
@@ -225,19 +243,27 @@ function createTray(): void {
 
   ipcMain.on(
     'anti-eye:tray-status',
-    (_e, payload: { phase: string; label: string; remainingText: string }) => {
+    (_e, payload: { phase: string; label: string; remainingText: string; inGame?: boolean }) => {
       if (!tray) return;
-      tray.setToolTip(`Anti-Eye · ${payload.label} · ${payload.remainingText}`);
-      if (payload.phase !== currentTrayPhase) {
-        currentTrayPhase = payload.phase;
-        tray.setImage(createTrayIcon(payload.phase));
-        rebuildMenu(`${payload.label} (${payload.remainingText})`);
+      const iconPhase = payload.inGame ? 'IN_GAME' : payload.phase;
+      tray.setToolTip(
+        payload.inGame
+          ? `Anti-Eye · 🎮 游戏防打扰中（局后提醒）`
+          : `Anti-Eye · ${payload.label} · ${payload.remainingText}`,
+      );
+      if (iconPhase !== currentTrayPhase) {
+        currentTrayPhase = iconPhase;
+        tray.setImage(createTrayIcon(iconPhase));
+        rebuildMenu(
+          payload.inGame ? '🎮 游戏防打扰中（本局结束后提醒）' : `${payload.label} (${payload.remainingText})`,
+        );
       }
     },
   );
 }
 
 function showWindowsBreakNotification(title: string, body: string): void {
+  if (isCurrentlyInGame) return; // 游戏期间绝不弹出系统通知打扰
   if (Notification.isSupported()) {
     const notif = new Notification({
       title,
@@ -263,9 +289,11 @@ function showMultiMonitorOverlays(payload?: {
   phase?: string;
   breakType?: string;
   reminderMode?: string;
+  afterGame?: boolean;
   serverUrl?: string;
   syncKey?: string;
 }): void {
+  if (isCurrentlyInGame) return; // 双重保险：游戏对局中绝不弹遮罩抢焦点
   const reminderMode = payload?.reminderMode === 'strict' ? 'strict' : 'gentle';
   const baseUrl = process.env.ANTI_EYE_DEV_URL || serverUrl;
   const url = new URL(`${baseUrl.replace(/\/+$/, '')}/`);
@@ -273,6 +301,7 @@ function showMultiMonitorOverlays(payload?: {
   if (payload?.phase) url.searchParams.set('phase', payload.phase);
   if (payload?.breakType) url.searchParams.set('breakType', payload.breakType);
   if (payload?.reminderMode) url.searchParams.set('reminderMode', payload.reminderMode);
+  if (payload?.afterGame) url.searchParams.set('afterGame', '1');
   if (payload?.serverUrl) url.searchParams.set('server', payload.serverUrl);
   if (payload?.syncKey) url.searchParams.set('syncKey', payload.syncKey);
   const overlayUrl = url.toString();
@@ -368,6 +397,23 @@ function registerIpcHandlers(): void {
     idleThresholdSec = Math.max(15, Math.min(600, Number(idleSec) || 45));
   });
 
+  ipcMain.handle(
+    'anti-eye:set-game-config',
+    (_e, cfg: { autoDetect: boolean; resumeDelaySec: number; gameProcesses: string[] }) => {
+      gameDetector?.updateConfig({
+        autoDetect: Boolean(cfg.autoDetect),
+        resumeDelaySec: Number(cfg.resumeDelaySec) || 3,
+        gameProcesses: Array.isArray(cfg.gameProcesses) ? cfg.gameProcesses : [],
+      });
+    },
+  );
+
+  ipcMain.handle('anti-eye:set-manual-game', (_e, enabled: boolean) => {
+    gameDetector?.setManualOverride(Boolean(enabled));
+    rebuildTrayMenuFn?.();
+    return Boolean(gameDetector?.isManualOverride());
+  });
+
   ipcMain.on('anti-eye:notify-break', (_e, payload: { title: string; body: string }) => {
     showWindowsBreakNotification(payload.title, payload.body);
   });
@@ -421,11 +467,27 @@ if (!gotLock) {
     createTray();
     createMainWindow();
     startWindowsActivityMonitor();
+
+    gameDetector = new WindowsGameDetector(
+      { autoDetect: true, resumeDelaySec: 3, gameProcesses: [] },
+      (ev: GameStateEvent) => {
+        isCurrentlyInGame = ev.inGame;
+        if (ev.inGame) {
+          hideMultiMonitorOverlays();
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('anti-eye:game-state-change', ev);
+        }
+        rebuildTrayMenuFn?.();
+      },
+    );
+    gameDetector.start();
   });
 
   app.on('before-quit', async () => {
     isQuitting = true;
     if (idlePollTimer) clearInterval(idlePollTimer);
+    gameDetector?.stop();
     hideMultiMonitorOverlays();
     if (embeddedServer) {
       await embeddedServer.close().catch(() => {});

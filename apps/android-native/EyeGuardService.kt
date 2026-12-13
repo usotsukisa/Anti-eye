@@ -262,32 +262,43 @@ class EyeGuardService : Service() {
                 "welcome", "state.updated" -> {
                     val state = json.optJSONObject("state") ?: return
                     val phase = state.optString("phase", "IDLE")
+                    val inGame = state.optBoolean("inGame", false)
+                    val deferred = state.optBoolean("breakDeferredByGame", false)
                     val nextBreakAt = state.optLong("nextBreakAtMs", 0L)
-                    val summary = when (phase) {
-                        "ACTIVE" -> {
+                    val summary = when {
+                        inGame && deferred -> "🎮 游戏防打扰中 · 本局结束后将提醒休息"
+                        inGame -> "🎮 游戏防打扰中（不会打断对局）"
+                        phase == "ACTIVE" -> {
                             val remainMin = if (nextBreakAt > System.currentTimeMillis()) {
                                 maxOf(1L, (nextBreakAt - System.currentTimeMillis() + 59_999L) / 60_000L)
                             } else 0L
                             "用眼计时中 · 约 $remainMin 分钟后休息"
                         }
-                        "RESTING" -> "正在远眺护眼休息中…"
-                        "BREAK_DUE" -> "用眼时间到，请向 6 米外远眺！"
-                        "SNOOZED" -> "已推迟休息提醒"
-                        "PAUSED" -> "已暂停护眼计时"
+                        phase == "RESTING" -> "正在远眺护眼休息中…"
+                        phase == "BREAK_DUE" -> "用眼时间到，请向 6 米外远眺！"
+                        phase == "SNOOZED" -> "已推迟休息提醒"
+                        phase == "PAUSED" -> "已暂停护眼计时"
                         else -> "全设备空闲 · 已准备跨端接力"
                     }
                     updateGuardNotification(summary)
-                    if (phase != "BREAK_DUE") {
+                    if (phase != "BREAK_DUE" || inGame || deferred) {
                         cancelBreakNotification()
                     }
                 }
                 "break.trigger" -> {
+                    val stateObj = json.optJSONObject("state")
+                    if (stateObj?.optBoolean("inGame", false) == true) return
                     val targetId = json.optString("targetDeviceId", "")
+                    val afterGame = json.optBoolean("afterGame", false)
                     val shouldAlertHere = isScreenActive || targetId.isEmpty() || targetId == deviceId
                     if (shouldAlertHere) {
                         val breakType = json.optString("breakType", "short")
                         val durationSec = json.optInt("durationSec", 20)
-                        val title = if (breakType == "long") "该长休息一下啦！" else "20-20-20 护眼时间到！"
+                        val title = when {
+                            afterGame -> "🎮 刚打完一局游戏，该护眼休息啦！"
+                            breakType == "long" -> "该长休息一下啦！"
+                            else -> "20-20-20 护眼时间到！"
+                        }
                         val body = if (breakType == "long") {
                             "请点击「立即远眺」，离开屏幕休息 ${durationSec / 60} 分钟。"
                         } else {

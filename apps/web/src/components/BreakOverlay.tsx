@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Clock, Eye, SkipForward, Sparkles } from 'lucide-react';
+import { CheckCircle2, Clock, Eye, Gamepad2, SkipForward, Sparkles } from 'lucide-react';
 import type { BreakActionType, EyeStateSnapshot, UserSettings } from '@anti-eye/shared';
 import { formatMmSs } from './TimerRing';
 
@@ -14,6 +14,7 @@ interface BreakOverlayProps {
   state: EyeStateSnapshot;
   settings: UserSettings;
   remainingMs: number;
+  afterGame?: boolean;
   onAction: (action: BreakActionType, snoozeSec?: number) => void;
 }
 
@@ -21,6 +22,7 @@ export const BreakOverlay: React.FC<BreakOverlayProps> = ({
   state,
   settings,
   remainingMs,
+  afterGame = false,
   onAction,
 }) => {
   const [tipIndex] = useState(() => Math.floor(Math.random() * EYE_TIPS.length));
@@ -64,8 +66,12 @@ export const BreakOverlay: React.FC<BreakOverlayProps> = ({
     <div className="break-overlay-backdrop" role="dialog" aria-modal="true" aria-label="护眼休息提醒">
       <div className="break-overlay-card">
         <span className="md3-chip md3-chip-active" style={{ borderRadius: 999 }}>
-          <Sparkles size={14} />
-          {isLong ? `长休息 · ${Math.round(targetSec / 60)} 分钟` : `20-20-20 远眺短休 · ${targetSec} 秒`}
+          {afterGame ? <Gamepad2 size={15} /> : <Sparkles size={14} />}
+          {afterGame
+            ? `刚打完一局游戏 · 局后护眼提醒`
+            : isLong
+              ? `长休息 · ${Math.round(targetSec / 60)} 分钟`
+              : `20-20-20 远眺短休 · ${targetSec} 秒`}
         </span>
 
         <div className="breathing-orb">
@@ -80,7 +86,11 @@ export const BreakOverlay: React.FC<BreakOverlayProps> = ({
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <h2 style={{ margin: 0, fontSize: 26, fontWeight: 700, letterSpacing: '-0.4px' }}>
-            {isResting ? '放松双眼，凝望远方' : '用眼时间到，让眼睛喘口气'}
+            {isResting
+              ? '放松双眼，凝望远方'
+              : afterGame
+                ? '刚结束一局游戏，趁间隙护个眼吧！'
+                : '用眼时间到，让眼睛喘口气'}
           </h2>
           <p className="md3-muted" style={{ margin: 0, fontSize: 14.5, lineHeight: 1.6 }}>
             {EYE_TIPS[tipIndex]}

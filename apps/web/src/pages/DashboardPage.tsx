@@ -5,6 +5,7 @@ import {
   Clock,
   Eye,
   Flame,
+  Gamepad2,
   Laptop,
   Pause,
   Play,
@@ -32,6 +33,7 @@ interface DashboardPageProps {
   progress: number;
   currentDeviceId: string;
   onAction: (action: BreakActionType, snoozeSec?: number) => void;
+  onToggleGameMode: (enabled: boolean) => void;
   onOpenQr: () => void;
 }
 
@@ -61,6 +63,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   progress,
   currentDeviceId,
   onAction,
+  onToggleGameMode,
   onOpenQr,
 }) => {
   const nextBreakIsLong = getNextBreakType(state.cycleCount, settings) === 'long';
@@ -74,6 +77,31 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <>
+      {/* 游戏防打扰实时提示条 */}
+      {state.inGame && (
+        <div
+          className="md3-card-tonal"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5, fontWeight: 500 }}>
+            <Gamepad2 size={19} />
+            <span>
+              <strong>游戏防打扰中（{state.gameName || '全屏游戏'}）：</strong>
+              {state.breakDeferredByGame
+                ? '本轮用眼时间已到，已暂缓弹窗，将在本局结束后立即提醒你休息！'
+                : '对局期间不会弹窗打断你，若到点将在本局结束后提示。'}
+            </span>
+          </div>
+          <button
+            className="md3-btn md3-btn-outlined"
+            style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+            onClick={() => onToggleGameMode(false)}
+          >
+            结束本局
+          </button>
+        </div>
+      )}
+
       {/* 跨端无缝接力实时提示条 */}
       {recentHandoff && (
         <div
@@ -127,6 +155,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             >
               {isPaused ? <Play size={17} /> : <Pause size={17} />}
               {isPaused ? '恢复计时' : '暂停'}
+            </button>
+
+            <button
+              className={`md3-btn ${state.inGame ? 'md3-btn-tonal' : 'md3-btn-outlined'}`}
+              onClick={() => onToggleGameMode(!state.inGame)}
+              title="开启后对局期间不弹窗，结束游戏后再提醒"
+            >
+              <Gamepad2 size={17} />
+              {state.inGame ? '退出游戏防打扰' : '游戏防打扰'}
             </button>
 
             <button

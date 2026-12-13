@@ -39,6 +39,9 @@ export interface UserSettings {
   dndEnabled: boolean;
   dndStart: string;              // HH:mm
   dndEnd: string;                // HH:mm
+  gameModeAutoDetect: boolean;   // 自动检测 Windows 全屏游戏与游戏进程
+  gameResumeDelaySec: number;    // 离开游戏/全屏后延迟几秒弹出（防误按 Alt+Tab 误触发）
+  gameProcesses: string[];       // 自定义游戏进程名列表（不含 .exe，不区分大小写）
   updatedAtMs: number;
 }
 
@@ -79,6 +82,9 @@ export interface EyeStateSnapshot {
   primaryDevicePlatform: PlatformType | null;
   lastHandoff: HandoffNotice | null;
   activeDeviceIds: string[];
+  inGame: boolean;               // 当前是否正在游戏/全屏防打扰中
+  gameName: string | null;       // 识别到的游戏或模式名称
+  breakDeferredByGame: boolean;  // 用眼时间已到，因正在游戏暂缓，对局结束后立即弹出
   version: number;
   updatedAtMs: number;
 }
@@ -167,6 +173,13 @@ export type ClientWsMessage =
       clientTsMs: number;
     }
   | {
+      type: 'device.game_state';
+      deviceId: string;
+      inGame: boolean;
+      gameName: string | null;
+      clientTsMs: number;
+    }
+  | {
       type: 'ping';
       clientTsMs: number;
     };
@@ -199,6 +212,7 @@ export type ServerWsMessage =
       breakType: BreakType;
       durationSec: number;
       reminderMode: ReminderMode;
+      afterGame?: boolean;
       state: EyeStateSnapshot;
     }
   | {
