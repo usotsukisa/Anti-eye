@@ -7,6 +7,7 @@ import {
   Tray,
   app,
   ipcMain,
+  nativeImage,
   powerMonitor,
   screen,
 } from 'electron';
@@ -141,6 +142,20 @@ function startWindowsActivityMonitor(): void {
   });
 }
 
+function loadAppIcon() {
+  const candidates = [
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+    path.resolve(__dirname, '..', 'build', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return createTrayIcon('ACTIVE');
+}
+
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1040,
@@ -148,7 +163,7 @@ function createMainWindow(): void {
     minWidth: 420,
     minHeight: 620,
     title: 'Anti-Eye · 跨端护眼助手',
-    icon: createTrayIcon('ACTIVE'),
+    icon: loadAppIcon(),
     autoHideMenuBar: true,
     backgroundColor: '#F6FBF4',
     webPreferences: {
@@ -268,7 +283,7 @@ function showWindowsBreakNotification(title: string, body: string): void {
     const notif = new Notification({
       title,
       body,
-      icon: createTrayIcon('BREAK_DUE'),
+      icon: loadAppIcon(),
       urgency: 'critical',
       silent: false,
     });
@@ -344,7 +359,7 @@ function showMultiMonitorOverlays(payload?: {
       focusable: true,
       show: false,
       title: 'Anti-Eye · 该休息啦！',
-      icon: createTrayIcon('BREAK_DUE'),
+      icon: loadAppIcon(),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,

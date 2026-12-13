@@ -28,6 +28,7 @@
     },
     "files": [
       "dist/**/*",
+      "build/icon.png",
       "package.json",
       {
         "from": "../web/dist",
@@ -38,6 +39,7 @@
       "main": "dist/main.js"
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "portable",

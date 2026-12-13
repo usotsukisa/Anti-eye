@@ -114,4 +114,32 @@ if (!manifest.includes('.EyeGuardService')) {
 }
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('✅ 已成功将 Anti-Eye 原生后台守护服务注入 Capacitor Android 工程！');
+
+// 5. 替换 Android 启动图标（全部 DPI mipmap + 自适应图标 XML）
+const customResDir = path.join(__dirname, 'res');
+const targetResDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+function copyDirRecursive(src, dest) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(s, d);
+    } else {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+if (fs.existsSync(customResDir)) {
+  // 清理 Capacitor 默认矢量占位图标，避免与我们的 PNG 冲突
+  for (const oldFile of [
+    path.join(targetResDir, 'drawable', 'ic_launcher_background.xml'),
+    path.join(targetResDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
+  ]) {
+    if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
+  }
+  copyDirRecursive(customResDir, targetResDir);
+}
+
+console.log('✅ 已成功将 Anti-Eye 原生后台守护服务与专属 MD3 图标注入 Capacitor Android 工程！');
