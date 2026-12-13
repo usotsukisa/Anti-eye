@@ -67,7 +67,8 @@ if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
 }
 
 // 3.5 自动递增 versionCode 与固定正式 Release 签名配置（通过环境变量读取密钥，绝不写入明文）
-const versionCode = Number(process.env.ANDROID_VERSION_CODE || 100);
+const rawCode = Number(process.env.ANDROID_VERSION_CODE || 1);
+const versionCode = Number.isFinite(rawCode) ? 100 + rawCode : 101;
 const versionName = (process.env.ANDROID_VERSION_NAME || '1.3.2').trim();
 gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
 gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
