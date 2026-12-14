@@ -132,6 +132,7 @@ if (!manifest.includes('.EyeGuardService')) {
             android:name=".EyeGuardService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
 
         <receiver

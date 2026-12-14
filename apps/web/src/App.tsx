@@ -20,6 +20,7 @@ import { StatsPage } from './pages/StatsPage';
 import { playChime } from './services/audio';
 import {
   LocalClientConfig,
+  isCapacitorNative,
   loadClientConfig,
   requestBrowserNotificationPermission,
   saveClientConfig,
@@ -194,41 +195,45 @@ export const App: React.FC = () => {
   useEffect(() => {
     requestBrowserNotificationPermission();
 
-    const client = new AntiEyeSyncClient(config, {
-      onStatus: (status, rtt, offset) => {
-        setConnectionStatus(status);
-        setRttMs(rtt);
-        setClockOffsetMs(offset);
-      },
-      onSnapshot: ({ state, settings: nextSettings, devices: nextDevices, lanUrls: urls }) => {
-        setEyeState(state);
-        if (nextSettings) setSettings(nextSettings);
-        setDevices(nextDevices);
-        if (urls && urls.length > 0) setLanUrls(urls);
-      },
-      onBreakTrigger: ({ targetDeviceId, breakType, durationSec, afterGame, state }) => {
-        setEyeState(state);
-        if (state.inGame || state.breakDeferredByGame) return;
-        setAfterGameNotice(Boolean(afterGame));
-        const shouldAlertHere =
-          !targetDeviceId ||
-          targetDeviceId === config.deviceId ||
-          state.activeDeviceIds.includes(config.deviceId);
-        if (shouldAlertHere && !isOverlayWindow && lastAlertedVersionRef.current !== state.version) {
-          lastAlertedVersionRef.current = state.version;
-          if (settingsRef.current.soundEnabled) {
-            playChime('break_due');
+    const client = new AntiEyeSyncClient(
+      config,
+      {
+        onStatus: (status, rtt, offset) => {
+          setConnectionStatus(status);
+          setRttMs(rtt);
+          setClockOffsetMs(offset);
+        },
+        onSnapshot: ({ state, settings: nextSettings, devices: nextDevices, lanUrls: urls }) => {
+          setEyeState(state);
+          if (nextSettings) setSettings(nextSettings);
+          setDevices(nextDevices);
+          if (urls && urls.length > 0) setLanUrls(urls);
+        },
+        onBreakTrigger: ({ targetDeviceId, breakType, durationSec, afterGame, state }) => {
+          setEyeState(state);
+          if (state.inGame || state.breakDeferredByGame) return;
+          setAfterGameNotice(Boolean(afterGame));
+          const shouldAlertHere =
+            !targetDeviceId ||
+            targetDeviceId === config.deviceId ||
+            state.activeDeviceIds.includes(config.deviceId);
+          if (shouldAlertHere && !isOverlayWindow && lastAlertedVersionRef.current !== state.version) {
+            lastAlertedVersionRef.current = state.version;
+            if (settingsRef.current.soundEnabled) {
+              playChime('break_due');
+            }
+            const title = afterGame
+              ? '🎮 刚打完一局游戏，该护眼休息啦！'
+              : breakType === 'long'
+                ? '该长休息一下啦！'
+                : '20-20-20 护眼时间到！';
+            const body = `请点击「开始远眺」，向 6 米外凝望 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`} 放松双眼。`;
+            showNativeBreakNotification(title, body);
           }
-          const title = afterGame
-            ? '🎮 刚打完一局游戏，该护眼休息啦！'
-            : breakType === 'long'
-              ? '该长休息一下啦！'
-              : '20-20-20 护眼时间到！';
-          const body = `请点击「开始远眺」，向 6 米外凝望 ${breakType === 'long' ? `${Math.round(durationSec / 60)} 分钟` : `${durationSec} 秒`} 放松双眼。`;
-          showNativeBreakNotification(title, body);
-        }
+        },
       },
-    });
+      { passivePresence: isCapacitorNative() },
+    );
 
     clientRef.current = client;
     client.connect();
@@ -288,6 +293,43 @@ export const App: React.FC = () => {
       clientRef.current?.sendBreakAction(ev.action as BreakActionType, ev.snoozeSec);
     });
   }, [isOverlayWindow]);
+
+  // Android 原生 APK 离线时，直接同步原生 EyeGuardService 的真实倒计时状态，保证界面与通知栏秒级一致、重启不归零
+  useEffect(() => {
+    if (isOverlayWindow || !isCapacitorNative() || connectionStatus === 'connected') return;
+    const pullNative = () => {
+      const fn = window.Capacitor?.Plugins?.EyeGuard?.getNativeState;
+      if (typeof fn !== 'function') return;
+      Promise.resolve(fn())
+        .then((ns) => {
+          if (!ns || ns.isConnected) return;
+          setSettings((prev) => ({
+            ...prev,
+            workDurationSec: ns.workDurationSec || prev.workDurationSec,
+            shortBreakSec: ns.shortBreakSec || prev.shortBreakSec,
+          }));
+          setEyeState((prev) => ({
+            ...prev,
+            phase: (ns.phase as EyeStateSnapshot['phase']) || prev.phase,
+            accumulatedActiveMs: ns.accumulatedMs || 0,
+            activeSegmentStartMs: ns.segmentStartMs > 0 ? ns.segmentStartMs : null,
+            nextBreakAtMs: ns.nextBreakAtMs > 0 ? ns.nextBreakAtMs : null,
+            snoozeUntilMs: ns.snoozeUntilMs > 0 ? ns.snoozeUntilMs : null,
+          }));
+        })
+        .catch(() => {});
+    };
+    pullNative();
+    const timer = window.setInterval(pullNative, 2000);
+    const onVis = () => {
+      if (!document.hidden) pullNative();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [connectionStatus, isOverlayWindow]);
 
   // 250ms 本地平滑倒计时渲染（窗口不可见时自动暂停以节省 CPU，切回前台瞬间恢复）
   useEffect(() => {
@@ -433,11 +475,17 @@ export const App: React.FC = () => {
     if (isOverlayWindow && window.antiEyeDesktop?.sendOverlayAction) {
       window.antiEyeDesktop.sendOverlayAction(action, snoozeSec);
     }
+    if (isCapacitorNative() && connectionStatus !== 'connected') {
+      const nativeAct = window.Capacitor?.Plugins?.EyeGuard?.sendNativeBreakAction;
+      if (typeof nativeAct === 'function') {
+        Promise.resolve(nativeAct({ action, snoozeSec })).catch(() => {});
+      }
+    }
     clientRef.current?.sendBreakAction(action, snoozeSec);
     if (action === 'complete_rest' || action === 'skip') {
       window.setTimeout(() => refreshStats(), 500);
     }
-  }, [isOverlayWindow, refreshStats]);
+  }, [connectionStatus, isOverlayWindow, refreshStats]);
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));

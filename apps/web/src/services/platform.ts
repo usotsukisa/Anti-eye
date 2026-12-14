@@ -54,6 +54,21 @@ export interface AndroidGuardHealth {
   pendingEvents: number;
 }
 
+export interface NativeOfflineState {
+  isConnected: boolean;
+  isScreenActive: boolean;
+  workDurationSec: number;
+  shortBreakSec: number;
+  accumulatedMs: number;
+  segmentStartMs: number;
+  snoozeUntilMs: number;
+  breakDue: boolean;
+  phase: string;
+  nextBreakAtMs: number;
+  restEndsAtMs: number;
+  clockOffsetMs: number;
+}
+
 export interface CapacitorEyeGuardPlugin {
   startMonitoring: (opts: {
     serverUrl: string;
@@ -63,6 +78,8 @@ export interface CapacitorEyeGuardPlugin {
   }) => Promise<void>;
   stopMonitoring: () => Promise<void>;
   getGuardHealth?: () => Promise<AndroidGuardHealth>;
+  getNativeState?: () => Promise<NativeOfflineState>;
+  sendNativeBreakAction?: (opts: { action: string; snoozeSec?: number }) => Promise<void>;
   requestCameraPermission?: () => Promise<{ granted: boolean }>;
   scanQrCode?: () => Promise<{ rawValue?: string; cancelled?: boolean; denied?: boolean }>;
   openBatterySettings?: () => Promise<void>;
@@ -271,37 +288,15 @@ export function startPlatformActivityWatcher(opts: {
     });
   }
 
-  // 2. Capacitor Android 原生监听 + Web 交互双保险（兼容同步/Promise 返回值，绝不崩溃）
-  const cleanups: Array<() => void> = [];
-  try {
-    const eyeGuard = window.Capacitor?.Plugins?.EyeGuard;
-    if (eyeGuard && typeof eyeGuard.addListener === 'function') {
-      const maybePromise = eyeGuard.addListener('screenStateChange', (data) => {
-        if (data?.isActive) {
-          opts.onActive();
-        } else {
-          opts.onIdle(data?.timestampMs || Date.now());
-        }
-      });
-      Promise.resolve(maybePromise)
-        .then((handle) => {
-          if (handle && typeof handle.remove === 'function') {
-            cleanups.push(() => {
-              try {
-                handle.remove();
-              } catch {
-                // ignore
-              }
-            });
-          }
-        })
-        .catch(() => {});
-    }
-  } catch {
-    // ignore native bridge error
+  // 2. Capacitor Android 原生 APK 模式：
+  // 关键修复：手机端亮屏/息屏活跃状态完全交由原生 EyeGuardService.kt（监听系统 ACTION_SCREEN_OFF / ACTION_USER_PRESENT）
+  // 切勿在 WebView 的 visibilitychange(hidden) 里上报 device.idle！否则切去刷微信/B站就会被误判息屏并 20 秒后归零。
+  if (isCapacitorNative()) {
+    return () => {};
   }
 
-  // 3. Web / Android PWA 监听
+  // 3. 普通网页 / 浏览器 PWA 监听
+  const cleanups: Array<() => void> = [];
   let lastInputAt = Date.now();
   let isCurrentlyActive = document.visibilityState === 'visible';
   if (isCurrentlyActive) {

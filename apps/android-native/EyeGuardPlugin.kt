@@ -180,6 +180,32 @@ class EyeGuardPlugin : Plugin() {
         })
     }
 
+    @PluginMethod
+    fun getNativeState(call: PluginCall) {
+        val json = EyeGuardService.getNativeStateJson(context)
+        call.resolve(JSObject.fromJSONObject(json))
+    }
+
+    @PluginMethod
+    fun sendNativeBreakAction(call: PluginCall) {
+        val action = call.getString("action") ?: return call.resolve()
+        val intent = Intent(context, EyeGuardService::class.java).apply {
+            this.action = EyeGuardService.ACTION_UI_BREAK_ACTION
+            putExtra(EyeGuardService.EXTRA_ACTION_NAME, action)
+            val snooze = call.getInt("snoozeSec")
+            if (snooze != null) putExtra(EyeGuardService.EXTRA_SNOOZE_SEC, snooze)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+        call.resolve()
+    }
+
     private fun launchForegroundService() {
         val intent = Intent(context, EyeGuardService::class.java).setAction(EyeGuardService.ACTION_RECONFIGURE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

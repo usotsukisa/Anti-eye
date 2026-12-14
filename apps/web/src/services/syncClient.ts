@@ -74,6 +74,7 @@ export class AntiEyeSyncClient {
   constructor(
     private config: LocalClientConfig,
     private listeners: SyncClientListeners,
+    private options: { passivePresence?: boolean } = {},
   ) {}
 
   getSyncedNowMs(): number {
@@ -241,6 +242,11 @@ export class AntiEyeSyncClient {
   }
 
   private sendHello(): void {
+    // 在 Android 原生 APK 中，由后台原生 EyeGuardService 统一持有活跃租约，
+    // WebView 仅作为展示与操作面板接入（不重复抢占活跃状态或切后台发 idle）
+    if (this.options.passivePresence) {
+      return;
+    }
     this.sendRaw({
       type: 'hello',
       deviceId: this.config.deviceId,
@@ -256,7 +262,7 @@ export class AntiEyeSyncClient {
     this.heartbeatTimer = window.setInterval(() => {
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.sendPing();
-        if (this.isLocalActive) {
+        if (this.isLocalActive && !this.options.passivePresence) {
           this.reportActive();
         }
       }

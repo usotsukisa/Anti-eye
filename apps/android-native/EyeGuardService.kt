@@ -40,11 +40,12 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Anti-Eye Android 原生独立后台守护服务（支持在线接力 + 外出离线独立护眼 + 回家自动补传 + 局域网省电）：
- * 1. 脱离 WebView 在原生 Kotlin 进程常驻，系统级监听亮屏解锁（ACTION_USER_PRESENT）与息屏（ACTION_SCREEN_OFF）
- * 2. 网络感知省电：若配置为局域网 IP（192.168.x.x 等）且外出切到 4G/5G，立刻停止无效重连、切入离线独立护眼；
- *    回到家连上 Wi-Fi 瞬间恢复连接并批量补传外出期间所有用眼片段与休息记录
- * 3. 外出断网期间独立按同步过的护眼规则本地倒计时并准时弹出高优先级通知，一分钟数据不丢失
+ * Anti-Eye Android 原生独立后台守护服务（v1.4 稳定驻留 + 精准通知倒计时版）：
+ * 1. 作为手机端唯一的亮屏/息屏状态真值来源（监听 ACTION_USER_PRESENT / ACTION_SCREEN_OFF），
+ *    切去刷微信/B站/抖音或划掉 App 卡片绝不会误报空闲归零
+ * 2. 通知栏支持 Android 系统原生 Chronometer 实时秒级倒计时 + 15s 精准正文刷新，杜绝时间停滞不准
+ * 3. 离线计数与在线快照持久落盘，就算极端情况下进程被系统回收重启也能无缝续接不归零
+ * 4. 局域网网络感知省电：离家非 Wi-Fi 自动停掉无效重连切入离线护眼，回家连 Wi-Fi 秒连并补传全部数据
  */
 class EyeGuardService : Service() {
 
@@ -56,13 +57,19 @@ class EyeGuardService : Service() {
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_ENABLED = "monitoring_enabled"
 
-        // 缓存同步下来的护眼规则，供外出离线独立计时使用
         const val KEY_WORK_SEC = "rule_work_sec"
         const val KEY_SHORT_BREAK_SEC = "rule_short_break_sec"
         const val KEY_AUTO_RESET_SEC = "rule_auto_reset_sec"
         const val KEY_DND_ENABLED = "rule_dnd_enabled"
         const val KEY_DND_START = "rule_dnd_start"
         const val KEY_DND_END = "rule_dnd_end"
+
+        // 持久化离线状态，防止服务被系统意外重启后计数归零
+        const val KEY_OFF_ACCUM_MS = "off_accum_ms"
+        const val KEY_OFF_SEG_START_MS = "off_seg_start_ms"
+        const val KEY_OFF_LAST_IDLE_MS = "off_last_idle_ms"
+        const val KEY_OFF_SNOOZE_UNTIL_MS = "off_snooze_until_ms"
+        const val KEY_OFF_SAVED_AT_MS = "off_saved_at_ms"
 
         const val CHANNEL_GUARD = "anti_eye_guard_channel"
         const val CHANNEL_BREAK = "anti_eye_break_channel"
@@ -74,9 +81,37 @@ class EyeGuardService : Service() {
         const val ACTION_BREAK_REST = "com.antieye.app.ACTION_BREAK_REST"
         const val ACTION_BREAK_SNOOZE = "com.antieye.app.ACTION_BREAK_SNOOZE"
         const val ACTION_BREAK_SKIP = "com.antieye.app.ACTION_BREAK_SKIP"
+        const val ACTION_UI_BREAK_ACTION = "com.antieye.app.ACTION_UI_BREAK_ACTION"
+        const val EXTRA_ACTION_NAME = "action_name"
+        const val EXTRA_SNOOZE_SEC = "snooze_sec"
         const val ACTION_SCREEN_STATE = "com.antieye.app.SCREEN_STATE"
         const val EXTRA_IS_ACTIVE = "isActive"
         const val EXTRA_TIMESTAMP = "timestampMs"
+
+        @Volatile
+        private var activeInstance: EyeGuardService? = null
+
+        fun getNativeStateJson(context: Context): JSONObject {
+            val svc = activeInstance
+            if (svc != null) {
+                return svc.buildCurrentStateJson()
+            }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return JSONObject().apply {
+                put("isConnected", false)
+                put("isScreenActive", true)
+                put("workDurationSec", prefs.getInt(KEY_WORK_SEC, 1200))
+                put("shortBreakSec", prefs.getInt(KEY_SHORT_BREAK_SEC, 20))
+                put("accumulatedMs", prefs.getLong(KEY_OFF_ACCUM_MS, 0L))
+                put("segmentStartMs", prefs.getLong(KEY_OFF_SEG_START_MS, 0L))
+                put("snoozeUntilMs", prefs.getLong(KEY_OFF_SNOOZE_UNTIL_MS, 0L))
+                put("breakDue", false)
+                put("phase", "IDLE")
+                put("nextBreakAtMs", 0L)
+                put("restEndsAtMs", 0L)
+                put("clockOffsetMs", 0L)
+            }
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -102,7 +137,7 @@ class EyeGuardService : Service() {
     private var deviceId = ""
     private var deviceName = "Android 手机"
 
-    // 离线独立护眼计时状态
+    // 同步规则
     private var workDurationSec = 1200
     private var shortBreakSec = 20
     private var autoResetIdleSec = 20
@@ -110,6 +145,17 @@ class EyeGuardService : Service() {
     private var dndStart = "23:00"
     private var dndEnd = "07:30"
 
+    // 在线状态缓存（用于通知栏精准动态倒计时，不再冻在初始分钟数）
+    private var onlinePhase = "IDLE"
+    private var onlineAccumulatedMs = 0L
+    private var onlineNextBreakAtMs = 0L
+    private var onlineRestEndsAtMs = 0L
+    private var onlineSnoozeUntilMs = 0L
+    private var onlineInGame = false
+    private var onlineDeferredByGame = false
+    private var serverClockOffsetMs = 0L // serverTime - localTime
+
+    // 离线独立护眼计时状态
     private var offlineSegmentStartMs = 0L
     private var offlineAccumulatedMs = 0L
     private var offlineLastIdleMs = 0L
@@ -123,17 +169,27 @@ class EyeGuardService : Service() {
             if (!isDestroyed && isScreenActive && isConnected) {
                 sendDeviceActive()
             }
-            if (!isDestroyed && isScreenActive) {
+            if (!isDestroyed && isScreenActive && isConnected) {
                 handler.postDelayed(this, 30_000L)
             }
         }
     }
 
-    // 外出离线独立护眼滴答（仅在亮屏且离线时运行，息屏立刻停止，几乎零耗电）
+    // 在线状态通知栏定时刷新（每 15 秒更新正文文本，配合系统 Chronometer 实现精确到秒的实时显示）
+    private val onlineNotifTickRunnable = object : Runnable {
+        override fun run() {
+            if (isDestroyed || !isConnected || !isScreenActive) return
+            refreshOnlineNotification()
+            handler.postDelayed(this, 15_000L)
+        }
+    }
+
+    // 外出离线独立护眼滴答（仅亮屏且离线时运行，息屏立刻停止，极低耗电）
     private val offlineTickRunnable = object : Runnable {
         override fun run() {
             if (isDestroyed || isConnected || !isScreenActive) return
             evaluateOfflineEyeStrain()
+            persistOfflineProgress()
             handler.postDelayed(this, 15_000L)
         }
     }
@@ -143,20 +199,29 @@ class EyeGuardService : Service() {
             val action = intent?.action ?: return
             val now = System.currentTimeMillis()
             when (action) {
-                Intent.ACTION_USER_PRESENT -> {
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (!pm.isInteractive) return
+                    val wasActive = isScreenActive
                     isScreenActive = true
                     broadcastLocalState(true)
                     if (isConnected) {
-                        sendDeviceActive()
+                        if (!wasActive || action == Intent.ACTION_USER_PRESENT) {
+                            sendDeviceActive()
+                        }
                         handler.removeCallbacks(heartbeatRunnable)
                         handler.postDelayed(heartbeatRunnable, 30_000L)
-                    } else {
+                        handler.removeCallbacks(onlineNotifTickRunnable)
+                        handler.postDelayed(onlineNotifTickRunnable, 15_000L)
+                        refreshOnlineNotification()
+                    } else if (!wasActive) {
                         onOfflineScreenUnlocked(now)
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenActive = false
                     handler.removeCallbacks(heartbeatRunnable)
+                    handler.removeCallbacks(onlineNotifTickRunnable)
                     handler.removeCallbacks(offlineTickRunnable)
                     broadcastLocalState(false)
                     if (isConnected) {
@@ -171,15 +236,18 @@ class EyeGuardService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         offlineStore = OfflineStore(this)
         createChannels()
         loadConfigFromPrefs()
+        restoreOfflineProgress()
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         isScreenActive = pm.isInteractive
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
@@ -196,7 +264,7 @@ class EyeGuardService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIF_GUARD_ID,
-            buildGuardNotification("护眼守护已启动"),
+            buildGuardNotification("护眼守护运行中", 0L),
             fgType
         )
 
@@ -216,22 +284,48 @@ class EyeGuardService : Service() {
                 cancelBreakNotification()
                 return START_STICKY
             }
+            ACTION_UI_BREAK_ACTION -> {
+                val act = intent.getStringExtra(EXTRA_ACTION_NAME) ?: return START_STICKY
+                val snooze = if (intent.hasExtra(EXTRA_SNOOZE_SEC)) intent.getIntExtra(EXTRA_SNOOZE_SEC, 300) else null
+                handleNotificationAction(act, snooze)
+                return START_STICKY
+            }
             ACTION_RECONFIGURE -> {
+                val prevUrl = serverUrl
+                val prevKey = syncKey
+                val prevId = deviceId
+                val prevName = deviceName
                 loadConfigFromPrefs()
-                reconnectWebSocket()
+                val endpointChanged = prevUrl != serverUrl || prevKey != syncKey || prevId != deviceId || prevName != deviceName
+                // 关键修复：每次打开 App 时若配置没变且已在线，绝不强行断开重连，杜绝闪烁与状态丢失
+                if (endpointChanged || (webSocket == null && !isConnected)) {
+                    reconnectWebSocket()
+                } else if (isConnected) {
+                    refreshOnlineNotification()
+                } else {
+                    updateOfflineNotification()
+                }
                 return START_STICKY
             }
         }
 
         loadConfigFromPrefs()
-        if (webSocket == null) {
+        if (webSocket == null && !isConnected) {
             connectWebSocket()
         }
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 用户从最近任务划掉 App 卡片时，保存进度并保持后台服务存活不归零
+        persistOfflineProgress()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         isDestroyed = true
+        if (activeInstance === this) activeInstance = null
+        persistOfflineProgress()
         if (!isConnected && offlineSegmentStartMs > 0L) {
             offlineStore.addSegment(deviceId, offlineSegmentStartMs, System.currentTimeMillis())
             offlineSegmentStartMs = 0L
@@ -249,6 +343,69 @@ class EyeGuardService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    fun buildCurrentStateJson(): JSONObject {
+        return JSONObject().apply {
+            put("isConnected", isConnected)
+            put("isScreenActive", isScreenActive)
+            put("workDurationSec", workDurationSec)
+            put("shortBreakSec", shortBreakSec)
+            put("accumulatedMs", if (isConnected) onlineAccumulatedMs else offlineAccumulatedMs)
+            put("segmentStartMs", offlineSegmentStartMs)
+            put("snoozeUntilMs", if (isConnected) onlineSnoozeUntilMs else offlineSnoozeUntilMs)
+            put("breakDue", if (isConnected) onlinePhase == "BREAK_DUE" else offlineBreakDueNotified)
+            put("phase", if (isConnected) onlinePhase else computeOfflinePhase())
+            put("nextBreakAtMs", if (isConnected) onlineNextBreakAtMs else computeOfflineNextBreakAtMs())
+            put("restEndsAtMs", if (isConnected) onlineRestEndsAtMs else 0L)
+            put("clockOffsetMs", serverClockOffsetMs)
+        }
+    }
+
+    private fun computeOfflinePhase(): String {
+        val now = System.currentTimeMillis()
+        if (offlineBreakDueNotified) return "BREAK_DUE"
+        if (offlineSnoozeUntilMs > now) return "SNOOZED"
+        return if (isScreenActive) "ACTIVE" else "IDLE"
+    }
+
+    private fun computeOfflineNextBreakAtMs(): Long {
+        val now = System.currentTimeMillis()
+        if (offlineSnoozeUntilMs > now) return offlineSnoozeUntilMs
+        if (!isScreenActive || offlineSegmentStartMs <= 0L) return 0L
+        val elapsed = offlineAccumulatedMs + (now - offlineSegmentStartMs).coerceAtLeast(0L)
+        val remain = (workDurationSec * 1000L - elapsed).coerceAtLeast(0L)
+        return now + remain
+    }
+
+    private fun persistOfflineProgress() {
+        val now = System.currentTimeMillis()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_OFF_ACCUM_MS, offlineAccumulatedMs)
+            .putLong(KEY_OFF_SEG_START_MS, offlineSegmentStartMs)
+            .putLong(KEY_OFF_LAST_IDLE_MS, offlineLastIdleMs)
+            .putLong(KEY_OFF_SNOOZE_UNTIL_MS, offlineSnoozeUntilMs)
+            .putLong(KEY_OFF_SAVED_AT_MS, now)
+            .apply()
+    }
+
+    private fun restoreOfflineProgress() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedAt = prefs.getLong(KEY_OFF_SAVED_AT_MS, 0L)
+        if (savedAt <= 0L) return
+        val now = System.currentTimeMillis()
+        // 超过 6 小时的陈旧缓存直接忽略
+        if (now - savedAt > 6 * 3600_000L) return
+
+        val savedAccum = prefs.getLong(KEY_OFF_ACCUM_MS, 0L)
+        val savedStart = prefs.getLong(KEY_OFF_SEG_START_MS, 0L)
+        val savedIdle = prefs.getLong(KEY_OFF_LAST_IDLE_MS, 0L)
+        val savedSnooze = prefs.getLong(KEY_OFF_SNOOZE_UNTIL_MS, 0L)
+
+        offlineAccumulatedMs = savedAccum
+        offlineSegmentStartMs = savedStart
+        offlineLastIdleMs = savedIdle
+        offlineSnoozeUntilMs = if (savedSnooze > now) savedSnooze else 0L
+    }
 
     private fun loadConfigFromPrefs() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -350,12 +507,12 @@ class EyeGuardService : Service() {
 
     private fun onNetworkChanged() {
         if (isDestroyed) return
-        val wsUrl = buildWsUrl() ?: return
+        buildWsUrl() ?: return
         val needWifi = isLanAddress(serverUrl)
 
         if (needWifi && !isOnWifi()) {
-            // 外出切到 4G/5G 且填的是家里局域网 IP：立刻停掉无效重连循环，省电并切入离线独立护眼！
             handler.removeCallbacks(reconnectRunnable)
+            handler.removeCallbacks(onlineNotifTickRunnable)
             if (webSocket != null) {
                 webSocket?.close(1000, "Left Wi-Fi")
                 webSocket = null
@@ -370,7 +527,6 @@ class EyeGuardService : Service() {
         }
 
         if (!isConnected && hasAnyInternet() && (!needWifi || isOnWifi())) {
-            // 回家连上 Wi-Fi（或恢复网络）：立刻重连并补传离线数据！
             handler.removeCallbacks(reconnectRunnable)
             reconnectAttempt = 0
             if (webSocket == null) {
@@ -392,6 +548,7 @@ class EyeGuardService : Service() {
 
     private fun reconnectWebSocket() {
         handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(onlineNotifTickRunnable)
         webSocket?.close(1000, "Reconfigure")
         webSocket = null
         isConnected = false
@@ -406,11 +563,9 @@ class EyeGuardService : Service() {
         val wsUrl = buildWsUrl()
         if (wsUrl == null) {
             enterOfflineMode(System.currentTimeMillis())
-            updateGuardNotification("单机离线护眼守护中 · 可在「连接」页绑定电脑")
             return
         }
 
-        // 若配置了局域网 IP 但当前不在 Wi-Fi（外出 4G/5G），直接进入省电离线守护，不发无效重连请求
         if (isLanAddress(serverUrl) && !isOnWifi()) {
             enterOfflineMode(System.currentTimeMillis())
             return
@@ -424,7 +579,6 @@ class EyeGuardService : Service() {
                     reconnectAttempt = 0
                     handler.removeCallbacks(offlineTickRunnable)
 
-                    // 若此前处于离线亮屏段，先结算保存到离线队列再一起补传
                     val now = System.currentTimeMillis()
                     if (offlineSegmentStartMs > 0L) {
                         offlineStore.addSegment(deviceId, offlineSegmentStartMs, now)
@@ -432,13 +586,15 @@ class EyeGuardService : Service() {
                     }
                     offlineAccumulatedMs = 0L
                     offlineBreakDueNotified = false
+                    persistOfflineProgress()
 
                     sendHello()
                     if (isScreenActive) {
                         handler.removeCallbacks(heartbeatRunnable)
                         handler.postDelayed(heartbeatRunnable, 30_000L)
+                        handler.removeCallbacks(onlineNotifTickRunnable)
+                        handler.postDelayed(onlineNotifTickRunnable, 15_000L)
                     }
-                    updateGuardNotification("已开启实时跨端接力守护")
                     flushOfflineDataAsync()
                 }
             }
@@ -460,17 +616,24 @@ class EyeGuardService : Service() {
     private fun handleDisconnect() {
         isConnected = false
         webSocket = null
+        handler.removeCallbacks(onlineNotifTickRunnable)
         if (isDestroyed) return
 
-        enterOfflineMode(System.currentTimeMillis())
+        // 从在线平滑切回离线时，继承已经累计的活跃进度，不归零！
+        val now = System.currentTimeMillis()
+        if (onlinePhase == "ACTIVE" && onlineNextBreakAtMs > 0L) {
+            val localTarget = onlineNextBreakAtMs - serverClockOffsetMs
+            val remainMs = (localTarget - now).coerceAtLeast(0L)
+            val alreadyElapsed = (workDurationSec * 1000L - remainMs).coerceAtLeast(0L)
+            if (alreadyElapsed > offlineAccumulatedMs) {
+                offlineAccumulatedMs = alreadyElapsed
+            }
+        }
 
-        // 外出离家切到非 Wi-Fi 时不进行轮询重连，等 NetworkCallback 检测到连回 Wi-Fi 再秒连
-        if (isLanAddress(serverUrl) && !isOnWifi()) {
-            return
-        }
-        if (!hasAnyInternet()) {
-            return
-        }
+        enterOfflineMode(now)
+
+        if (isLanAddress(serverUrl) && !isOnWifi()) return
+        if (!hasAnyInternet()) return
 
         val delayMs = minOf(60_000L, 3_000L * (1L shl minOf(4, reconnectAttempt)))
         reconnectAttempt++
@@ -488,12 +651,12 @@ class EyeGuardService : Service() {
             handler.removeCallbacks(offlineTickRunnable)
             handler.postDelayed(offlineTickRunnable, 15_000L)
         }
+        persistOfflineProgress()
         updateOfflineNotification()
     }
 
     private fun onOfflineScreenUnlocked(now: Long) {
         if (offlineLastIdleMs > 0L && (now - offlineLastIdleMs) >= autoResetIdleSec * 1000L) {
-            // 息屏时间达到自然休息阈值，自动清零离线本轮计时
             offlineAccumulatedMs = 0L
             offlineBreakDueNotified = false
             offlineSnoozeUntilMs = 0L
@@ -501,6 +664,7 @@ class EyeGuardService : Service() {
         offlineSegmentStartMs = now
         handler.removeCallbacks(offlineTickRunnable)
         handler.postDelayed(offlineTickRunnable, 15_000L)
+        persistOfflineProgress()
         updateOfflineNotification()
     }
 
@@ -512,6 +676,7 @@ class EyeGuardService : Service() {
             offlineSegmentStartMs = 0L
         }
         offlineLastIdleMs = now
+        persistOfflineProgress()
         updateOfflineNotification()
     }
 
@@ -552,29 +717,36 @@ class EyeGuardService : Service() {
         updateOfflineNotification()
     }
 
+    private fun formatRemainingZh(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L) + 999L) / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return if (min > 0L) "${min}分${sec}秒" else "${sec}秒"
+    }
+
     private fun updateOfflineNotification() {
         val (segCount, evCount) = offlineStore.getCounts()
         val pending = segCount + evCount
         val now = System.currentTimeMillis()
-        val liveDur = if (isScreenActive && offlineSegmentStartMs > 0L) (now - offlineSegmentStartMs).coerceAtLeast(0L) else 0L
-        val totalMs = offlineAccumulatedMs + liveDur
-        val remainMin = maxOf(0L, ((workDurationSec * 1000L - totalMs) + 59_999L) / 60_000L)
+        val targetMs = computeOfflineNextBreakAtMs()
+        val remainMs = if (targetMs > now) targetMs - now else 0L
 
-        val suffix = if (pending > 0) " · 待同步 $pending 条" else ""
+        val suffix = if (pending > 0) " · 待补传${pending}条" else ""
         val prefix = if (isLanAddress(serverUrl) && !isOnWifi()) {
-            "外出离线守护中（连 Wi-Fi 自动同步）"
+            "外出离线守护"
         } else if (buildWsUrl() == null) {
-            "单机离线守护中"
+            "单机离线守护"
         } else {
-            "离线守护中"
+            "离线守护"
         }
 
-        val text = if (isScreenActive) {
-            "$prefix · 约 ${remainMin}m 后休息$suffix"
-        } else {
-            "$prefix$suffix"
+        val text = when {
+            offlineBreakDueNotified -> "$prefix · 用眼时间到，请远眺休息！"
+            isScreenActive && targetMs > now -> "$prefix · 剩余 ${formatRemainingZh(remainMs)}$suffix"
+            else -> "$prefix · 息屏休眠中$suffix"
         }
-        updateGuardNotification(text)
+        val chronometerTarget = if (isScreenActive && targetMs > now && !offlineBreakDueNotified) targetMs else 0L
+        updateGuardNotification(text, chronometerTarget)
     }
 
     private fun flushOfflineDataAsync() {
@@ -583,10 +755,7 @@ class EyeGuardService : Service() {
         if (base.isEmpty() || !base.startsWith("http")) return
         val payload = offlineStore.snapshotPayload() ?: return
 
-        val segCount = payload.getJSONArray("segments").length()
-        val evCount = payload.getJSONArray("events").length()
         isFlushingOffline = true
-
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder()
             .url("$base/api/v1/sync/batch")
@@ -604,9 +773,7 @@ class EyeGuardService : Service() {
                     isFlushingOffline = false
                     if (resp.isSuccessful) {
                         offlineStore.clearAll()
-                        handler.post {
-                            updateGuardNotification("已自动补传外出记录（${segCount + evCount} 条）· 实时守护中")
-                        }
+                        handler.post { refreshOnlineNotification() }
                     }
                 }
             }
@@ -619,7 +786,6 @@ class EyeGuardService : Service() {
             sendBreakAction(action, snoozeSec)
             return
         }
-        // 离线期间响应通知栏按钮：本地落盘并重置/推迟离线倒计时
         offlineStore.addBreakEvent(deviceId, deviceName, action, snoozeSec, now)
         if (offlineSegmentStartMs > 0L) {
             offlineStore.addSegment(deviceId, offlineSegmentStartMs, now)
@@ -628,19 +794,60 @@ class EyeGuardService : Service() {
         if (action == "snooze") {
             offlineSnoozeUntilMs = now + (snoozeSec ?: 300) * 1000L
             offlineBreakDueNotified = false
+        } else if (action == "pause") {
+            offlineSegmentStartMs = 0L
+        } else if (action == "resume") {
+            if (isScreenActive) offlineSegmentStartMs = now
         } else {
             offlineAccumulatedMs = 0L
             offlineSnoozeUntilMs = 0L
             offlineBreakDueNotified = false
         }
+        persistOfflineProgress()
         updateOfflineNotification()
     }
 
-    // ==================== 在线 WebSocket 消息处理 ====================
+    // ==================== 在线 WebSocket 消息处理与精准通知倒计时 ====================
+
+    private fun refreshOnlineNotification() {
+        if (!isConnected) return
+        val now = System.currentTimeMillis()
+        var targetLocalMs = 0L
+
+        val summary = when {
+            onlineInGame && onlineDeferredByGame -> "🎮 电脑游戏中 · 本局结束后提醒休息"
+            onlineInGame -> "🎮 电脑游戏防打扰中"
+            onlinePhase == "ACTIVE" && onlineNextBreakAtMs > 0L -> {
+                targetLocalMs = onlineNextBreakAtMs - serverClockOffsetMs
+                val remain = (targetLocalMs - now).coerceAtLeast(0L)
+                if (remain > 0L) "用眼计时中 · 剩余 ${formatRemainingZh(remain)}" else "用眼时间到，准备休息"
+            }
+            onlinePhase == "RESTING" && onlineRestEndsAtMs > 0L -> {
+                targetLocalMs = onlineRestEndsAtMs - serverClockOffsetMs
+                val remain = (targetLocalMs - now).coerceAtLeast(0L)
+                "正在远眺护眼 · 剩余 ${formatRemainingZh(remain)}"
+            }
+            onlinePhase == "SNOOZED" && onlineSnoozeUntilMs > 0L -> {
+                targetLocalMs = onlineSnoozeUntilMs - serverClockOffsetMs
+                val remain = (targetLocalMs - now).coerceAtLeast(0L)
+                "已推迟提醒 · 剩余 ${formatRemainingZh(remain)}"
+            }
+            onlinePhase == "BREAK_DUE" -> "用眼时间到，请向 6 米外远眺！"
+            onlinePhase == "PAUSED" -> "已暂停护眼计时"
+            else -> "全设备空闲 · 已准备跨端接力"
+        }
+
+        updateGuardNotification(summary, if (targetLocalMs > now) targetLocalMs else 0L)
+    }
 
     private fun handleServerMessage(raw: String) {
         try {
             val json = JSONObject(raw)
+            val serverTime = json.optLong("serverTimeMs", 0L)
+            if (serverTime > 0L) {
+                serverClockOffsetMs = serverTime - System.currentTimeMillis()
+            }
+
             when (json.optString("type")) {
                 "settings.updated" -> {
                     json.optJSONObject("settings")?.let { saveRulesToPrefs(it) }
@@ -648,27 +855,16 @@ class EyeGuardService : Service() {
                 "welcome", "state.updated" -> {
                     json.optJSONObject("settings")?.let { saveRulesToPrefs(it) }
                     val state = json.optJSONObject("state") ?: return
-                    val phase = state.optString("phase", "IDLE")
-                    val inGame = state.optBoolean("inGame", false)
-                    val deferred = state.optBoolean("breakDeferredByGame", false)
-                    val nextBreakAt = state.optLong("nextBreakAtMs", 0L)
-                    val summary = when {
-                        inGame && deferred -> "🎮 游戏防打扰中 · 本局结束后将提醒休息"
-                        inGame -> "🎮 游戏防打扰中（不会打断对局）"
-                        phase == "ACTIVE" -> {
-                            val remainMin = if (nextBreakAt > System.currentTimeMillis()) {
-                                maxOf(1L, (nextBreakAt - System.currentTimeMillis() + 59_999L) / 60_000L)
-                            } else 0L
-                            "用眼计时中 · 约 $remainMin 分钟后休息"
-                        }
-                        phase == "RESTING" -> "正在远眺护眼休息中…"
-                        phase == "BREAK_DUE" -> "用眼时间到，请向 6 米外远眺！"
-                        phase == "SNOOZED" -> "已推迟休息提醒"
-                        phase == "PAUSED" -> "已暂停护眼计时"
-                        else -> "全设备空闲 · 已准备跨端接力"
-                    }
-                    updateGuardNotification(summary)
-                    if (phase != "BREAK_DUE" || inGame || deferred) {
+                    onlinePhase = state.optString("phase", "IDLE")
+                    onlineAccumulatedMs = state.optLong("accumulatedActiveMs", 0L)
+                    onlineNextBreakAtMs = state.optLong("nextBreakAtMs", 0L)
+                    onlineRestEndsAtMs = state.optLong("restEndsAtMs", 0L)
+                    onlineSnoozeUntilMs = state.optLong("snoozeUntilMs", 0L)
+                    onlineInGame = state.optBoolean("inGame", false)
+                    onlineDeferredByGame = state.optBoolean("breakDeferredByGame", false)
+
+                    refreshOnlineNotification()
+                    if (onlinePhase != "BREAK_DUE" || onlineInGame || onlineDeferredByGame) {
                         cancelBreakNotification()
                     }
                 }
@@ -687,9 +883,9 @@ class EyeGuardService : Service() {
                             else -> "20-20-20 护眼时间到！"
                         }
                         val body = if (breakType == "long") {
-                            "请点击「立即远眺」，离开屏幕休息 ${durationSec / 60} 分钟。"
+                            "请点击「完成休息」，离开屏幕休息 ${durationSec / 60} 分钟。"
                         } else {
-                            "请点击「立即远眺」，向 6 米外凝望 $durationSec 秒放松双眼。"
+                            "请点击「完成休息」，向 6 米外凝望 $durationSec 秒放松双眼。"
                         }
                         showHighPriorityBreakNotification(title, body)
                     }
@@ -710,7 +906,7 @@ class EyeGuardService : Service() {
             put("deviceName", deviceName)
             put("platform", "android")
             put("isActive", isScreenActive)
-            put("clientTsMs", System.currentTimeMillis())
+            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
         })
     }
 
@@ -721,7 +917,7 @@ class EyeGuardService : Service() {
             put("deviceId", deviceId)
             put("deviceName", deviceName)
             put("platform", "android")
-            put("clientTsMs", System.currentTimeMillis())
+            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
         })
     }
 
@@ -730,8 +926,8 @@ class EyeGuardService : Service() {
             put("type", "device.idle")
             put("eventId", "and_idle_$ts")
             put("deviceId", deviceId)
-            put("lastInputAtMs", ts)
-            put("clientTsMs", ts)
+            put("lastInputAtMs", ts + serverClockOffsetMs)
+            put("clientTsMs", ts + serverClockOffsetMs)
         })
     }
 
@@ -742,7 +938,7 @@ class EyeGuardService : Service() {
             put("deviceId", deviceId)
             put("action", action)
             if (snoozeSec != null) put("snoozeSec", snoozeSec)
-            put("clientTsMs", System.currentTimeMillis())
+            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
         })
     }
 
@@ -774,25 +970,37 @@ class EyeGuardService : Service() {
         }
     }
 
-    private fun buildGuardNotification(statusText: String): Notification {
+    private fun buildGuardNotification(statusText: String, countdownTargetLocalMs: Long): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pi = PendingIntent.getActivity(
             this, 0, launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_GUARD)
+        val builder = NotificationCompat.Builder(this, CHANNEL_GUARD)
             .setContentTitle("Anti-Eye 跨端护眼守护中")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentIntent(pi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
+
+        // 使用 Android 系统原生倒计时 Chronometer：零耗电且在通知栏精确到秒实时跳动！
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && countdownTargetLocalMs > System.currentTimeMillis()) {
+            builder
+                .setWhen(countdownTargetLocalMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+        } else {
+            builder.setShowWhen(false)
+        }
+
+        return builder.build()
     }
 
-    private fun updateGuardNotification(statusText: String) {
+    private fun updateGuardNotification(statusText: String, countdownTargetLocalMs: Long) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_GUARD_ID, buildGuardNotification(statusText))
+        nm.notify(NOTIF_GUARD_ID, buildGuardNotification(statusText, countdownTargetLocalMs))
     }
 
     private fun showHighPriorityBreakNotification(title: String, body: String) {
