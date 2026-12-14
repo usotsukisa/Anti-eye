@@ -48,10 +48,10 @@ jobs:
           cd apps/web
           npx cap add android
           npx cap sync android
-      - name: Inject native Kotlin EyeGuard background service & fixed signing
+      - name: Inject native Kotlin EyeGuard v2.0 & fixed Release signing
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-          ANDROID_VERSION_NAME: 1.3.${{ github.run_number }}
+          ANDROID_VERSION_NAME: 2.0.${{ github.run_number }}
         run: node apps/android-native/patch-android-project.mjs
       - name: Decode fixed Android Release Keystore
         env:

@@ -1,71 +1,41 @@
 import React from 'react';
-import {
-  BarChart3,
-  Eye,
-  Laptop,
-  QrCode,
-  Settings,
-  Sparkles,
-  Wifi,
-  WifiOff,
-} from 'lucide-react';
-import type { ConnectionStatus } from '../services/syncClient';
+import { Eye, Laptop, Settings, Smartphone, Sparkles } from 'lucide-react';
+import type { PeerInfo } from '@anti-eye/shared';
 
-export type NavTab = 'dashboard' | 'stats' | 'devices' | 'settings';
+export type NavTab = 'dashboard' | 'settings';
 
 interface NavigationShellProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  connectionStatus: ConnectionStatus;
-  rttMs: number | null;
-  isDesktop: boolean;
-  hasServerUrl: boolean;
+  peer: PeerInfo | null;
   onQuickRest: () => void;
-  onOpenQr: () => void;
   children: React.ReactNode;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ size?: number }> }> = [
   { id: 'dashboard', label: '护眼', icon: Eye },
-  { id: 'stats', label: '统计', icon: BarChart3 },
-  { id: 'devices', label: '连接', icon: Laptop },
   { id: 'settings', label: '设置', icon: Settings },
 ];
 
 const TAB_TITLES: Record<NavTab, string> = {
   dashboard: 'Anti-Eye',
-  stats: '护眼统计',
-  devices: '跨端连接',
   settings: '偏好设置',
 };
 
 export const NavigationShell: React.FC<NavigationShellProps> = ({
   activeTab,
   onSelectTab,
-  connectionStatus,
-  rttMs,
-  isDesktop,
-  hasServerUrl,
+  peer,
   onQuickRest,
-  onOpenQr,
   children,
 }) => {
-  const statusText =
-    connectionStatus === 'connected'
-      ? isDesktop && rttMs !== null
-        ? `已同步 · ${rttMs}ms`
-        : '已同步'
-      : connectionStatus === 'connecting'
-        ? '连接中'
-        : hasServerUrl
-          ? '离线'
-          : '单机';
+  const peerOnline = Boolean(peer && Date.now() - peer.lastSeenMs < 45_000);
 
   return (
     <div className="md3-shell">
       {/* Desktop: Material Design 3 NavigationRail */}
       <aside className="md3-rail" aria-label="主导航">
-        <div className="md3-rail-brand" title="Anti-Eye">
+        <div className="md3-rail-brand" title="Anti-Eye 2.0">
           <Eye size={24} />
         </div>
 
@@ -101,27 +71,14 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
           </div>
 
           <div className="md3-topbar-actions">
-            <button
-              type="button"
-              onClick={() => onSelectTab('devices')}
-              className={`md3-chip ${
-                connectionStatus === 'connected'
-                  ? 'md3-chip-active'
-                  : connectionStatus === 'offline' && hasServerUrl
-                    ? 'md3-chip-warn'
-                    : ''
-              }`}
-              style={{ cursor: 'pointer', border: 'none' }}
-              title="点击查看跨端同步状态"
-            >
-              {connectionStatus === 'connected' ? <Wifi size={13} /> : <WifiOff size={13} />}
-              {statusText}
-            </button>
-
-            {isDesktop && (
-              <button className="md3-icon-btn" onClick={onOpenQr} title="Android 手机扫码连接">
-                <QrCode size={20} />
-              </button>
+            {peerOnline && peer && (
+              <span
+                className="md3-chip md3-chip-active"
+                title={`同 Wi-Fi 下自动与 ${peer.deviceName} 接力护眼`}
+              >
+                {peer.platform === 'android' ? <Smartphone size={13} /> : <Laptop size={13} />}
+                局域网接力 · {peer.deviceName}
+              </span>
             )}
           </div>
         </header>
@@ -130,7 +87,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
           <div className="md3-container">{children}</div>
         </main>
 
-        {/* Mobile: Material Design 3 NavigationBar */}
+        {/* Mobile: Material Design 3 NavigationBar（仅 2 个 Tab，极简顺手） */}
         <nav className="md3-bottom-bar" aria-label="底部导航">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;

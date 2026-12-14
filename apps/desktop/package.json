@@ -1,9 +1,9 @@
 {
   "name": "@anti-eye/desktop",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "author": "Anti-Eye",
-  "description": "Anti-Eye Windows Desktop App (Electron + Material Design 3)",
+  "description": "Anti-Eye v2.0 — 极简无服务器 Windows 护眼助手（MD3 + 游戏防打扰 + 局域网无感接力）",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -11,13 +11,10 @@
     "package:win": "electron-builder --win portable --x64"
   },
   "dependencies": {
-    "@anti-eye/server": "*",
-    "@anti-eye/shared": "*",
-    "ws": "^8.18.1"
+    "@anti-eye/shared": "*"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
-    "@types/ws": "^8.18.0",
     "electron": "35.7.5",
     "electron-builder": "^26.0.12"
   },

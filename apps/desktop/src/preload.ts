@@ -9,53 +9,23 @@ const platformMap: Record<string, string> = {
 contextBridge.exposeInMainWorld('antiEyeDesktop', {
   isElectron: true,
   platform: platformMap[process.platform] || 'windows',
-  getServerInfo: () => ipcRenderer.invoke('anti-eye:get-server-info'),
-  setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
-  setTrayLowMemoryMode: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-tray-low-memory', enabled),
-  syncDesktopConfig: (cfg: {
-    deviceId: string;
-    deviceName: string;
-    serverUrl: string;
-    syncKey: string;
-  }) => ipcRenderer.invoke('anti-eye:sync-desktop-config', cfg),
-  setIdleThreshold: (idleSec: number) => ipcRenderer.invoke('anti-eye:set-idle-threshold', idleSec),
-  setGameDetectorConfig: (cfg: { autoDetect: boolean; resumeDelaySec: number; gameProcesses: string[] }) =>
-    ipcRenderer.invoke('anti-eye:set-game-config', cfg),
+  getSnapshot: () => ipcRenderer.invoke('anti-eye:get-snapshot'),
+  performAction: (action: string, snoozeSec?: number) =>
+    ipcRenderer.invoke('anti-eye:action', { action, snoozeSec }),
+  updateSettings: (patch: Record<string, unknown>) =>
+    ipcRenderer.invoke('anti-eye:update-settings', patch),
   setManualGameMode: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-manual-game', enabled),
-  updateTrayStatus: (payload: { phase: string; label: string; remainingText: string; inGame?: boolean }) => {
-    ipcRenderer.send('anti-eye:tray-status', payload);
+  setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
+  setTrayLowMemoryMode: (enabled: boolean) =>
+    ipcRenderer.invoke('anti-eye:set-tray-low-memory', enabled),
+  onStateUpdate: (cb: (payload: { state: unknown; settings: unknown }) => void) => {
+    const listener = (_e: unknown, payload: { state: unknown; settings: unknown }) => cb(payload);
+    ipcRenderer.on('anti-eye:state-update', listener);
+    return () => ipcRenderer.removeListener('anti-eye:state-update', listener);
   },
-  notifyBreak: (payload: { title: string; body: string }) => {
-    ipcRenderer.send('anti-eye:notify-break', payload);
-  },
-  showBreakOverlay: (payload: {
-    phase: string;
-    breakType: string;
-    reminderMode: string;
-    serverUrl?: string;
-    syncKey?: string;
-  }) => {
-    ipcRenderer.send('anti-eye:show-overlay', payload);
-  },
-  hideBreakOverlay: () => {
-    ipcRenderer.send('anti-eye:hide-overlay');
-  },
-  sendOverlayAction: (action: string, snoozeSec?: number) => {
-    ipcRenderer.send('anti-eye:overlay-action', { action, snoozeSec });
-  },
-  onActivityChange: (cb: (ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => void) => {
-    const listener = (_e: unknown, ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => cb(ev);
-    ipcRenderer.on('anti-eye:activity-change', listener);
-    return () => ipcRenderer.removeListener('anti-eye:activity-change', listener);
-  },
-  onTrayAction: (cb: (ev: { action: string; snoozeSec?: number }) => void) => {
-    const listener = (_e: unknown, ev: { action: string; snoozeSec?: number }) => cb(ev);
-    ipcRenderer.on('anti-eye:tray-action', listener);
-    return () => ipcRenderer.removeListener('anti-eye:tray-action', listener);
-  },
-  onGameStateChange: (cb: (ev: { inGame: boolean; gameName: string | null; source: string }) => void) => {
-    const listener = (_e: unknown, ev: { inGame: boolean; gameName: string | null; source: string }) => cb(ev);
-    ipcRenderer.on('anti-eye:game-state-change', listener);
-    return () => ipcRenderer.removeListener('anti-eye:game-state-change', listener);
+  onSoundCue: (cb: (kind: 'pre_break' | 'rest_start' | 'rest_complete') => void) => {
+    const listener = (_e: unknown, kind: 'pre_break' | 'rest_start' | 'rest_complete') => cb(kind);
+    ipcRenderer.on('anti-eye:sound-cue', listener);
+    return () => ipcRenderer.removeListener('anti-eye:sound-cue', listener);
   },
 });

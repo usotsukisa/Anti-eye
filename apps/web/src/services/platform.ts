@@ -1,102 +1,62 @@
-import type { EyePhase, PlatformType } from '@anti-eye/shared';
+import {
+  DEFAULT_SETTINGS,
+  applyBreakAction,
+  createInitialState,
+  onLocalActive,
+  tickEyeState,
+  type BreakActionType,
+  type EyeState,
+  type UserSettings,
+} from '@anti-eye/shared';
 
-export interface DesktopBridgeApi {
-  isElectron: true;
-  platform: PlatformType;
-  getServerInfo: () => Promise<{
-    serverUrl: string;
-    lanUrls: string[];
-    port: number;
+export interface DesktopSnapshot {
+  state: EyeState;
+  settings: UserSettings;
+  desktop: {
     autoLaunch: boolean;
     trayLowMemoryMode: boolean;
-  }>;
-  setAutoLaunch: (enabled: boolean) => Promise<boolean>;
-  setTrayLowMemoryMode?: (enabled: boolean) => Promise<boolean>;
-  syncDesktopConfig?: (cfg: {
-    deviceId: string;
-    deviceName: string;
-    serverUrl: string;
-    syncKey: string;
-  }) => Promise<void>;
-  setIdleThreshold: (idleSec: number) => Promise<void>;
-  setGameDetectorConfig?: (cfg: {
-    autoDetect: boolean;
-    resumeDelaySec: number;
-    gameProcesses: string[];
-  }) => Promise<void>;
-  setManualGameMode?: (enabled: boolean) => Promise<boolean>;
-  updateTrayStatus: (payload: {
-    phase: EyePhase;
-    label: string;
-    remainingText: string;
-    inGame?: boolean;
-  }) => void;
-  notifyBreak?: (payload: { title: string; body: string }) => void;
-  showBreakOverlay: (payload: {
-    phase: EyePhase;
-    breakType: 'short' | 'long';
-    reminderMode: 'gentle' | 'strict';
-    afterGame?: boolean;
-    serverUrl?: string;
-    syncKey?: string;
-  }) => void;
-  hideBreakOverlay: () => void;
-  sendOverlayAction: (action: string, snoozeSec?: number) => void;
-  onActivityChange: (cb: (ev: { isActive: boolean; lastInputAtMs: number; reason: string }) => void) => () => void;
-  onTrayAction: (cb: (ev: { action: string; snoozeSec?: number }) => void) => () => void;
-  onGameStateChange?: (cb: (ev: { inGame: boolean; gameName: string | null; source: string }) => void) => () => void;
+    manualGameMode: boolean;
+  };
 }
 
 export interface AndroidGuardHealth {
   notificationsGranted: boolean;
   ignoringBatteryOptimizations: boolean;
-  pendingSegments: number;
-  pendingEvents: number;
+  manufacturer: string;
 }
 
-export interface NativeOfflineState {
-  isConnected: boolean;
-  isScreenActive: boolean;
-  workDurationSec: number;
-  shortBreakSec: number;
-  accumulatedMs: number;
-  segmentStartMs: number;
-  snoozeUntilMs: number;
-  breakDue: boolean;
-  phase: string;
-  nextBreakAtMs: number;
-  restEndsAtMs: number;
-  clockOffsetMs: number;
+export type DesktopSoundKind = 'pre_break' | 'rest_start' | 'rest_complete' | 'break_due';
+
+export interface AntiEyeDesktopApi {
+  getSnapshot: () => Promise<DesktopSnapshot>;
+  performAction: (action: BreakActionType, snoozeSec?: number) => Promise<{ state: EyeState; settings: UserSettings }>;
+  updateSettings: (patch: Partial<UserSettings>) => Promise<{ state: EyeState; settings: UserSettings }>;
+  setManualGameMode: (enabled: boolean) => Promise<boolean>;
+  setAutoLaunch: (enabled: boolean) => Promise<boolean>;
+  setTrayLowMemoryMode: (enabled: boolean) => Promise<boolean>;
+  onStateUpdate: (cb: (snap: DesktopSnapshot) => void) => () => void;
+  onSoundCue: (cb: (kind: DesktopSoundKind) => void) => () => void;
 }
 
-export interface CapacitorEyeGuardPlugin {
-  startMonitoring: (opts: {
-    serverUrl: string;
-    syncKey: string;
-    deviceId: string;
-    deviceName: string;
-  }) => Promise<void>;
-  stopMonitoring: () => Promise<void>;
-  getGuardHealth?: () => Promise<AndroidGuardHealth>;
-  getNativeState?: () => Promise<NativeOfflineState>;
-  sendNativeBreakAction?: (opts: { action: string; snoozeSec?: number }) => Promise<void>;
-  requestCameraPermission?: () => Promise<{ granted: boolean }>;
-  scanQrCode?: () => Promise<{ rawValue?: string; cancelled?: boolean; denied?: boolean }>;
-  openBatterySettings?: () => Promise<void>;
-  openNotificationSettings?: () => Promise<void>;
-  notifyBreak: (opts: { title: string; body: string }) => Promise<void>;
-  addListener: (
-    eventName: 'screenStateChange',
-    listenerFunc: (data: { isActive: boolean; timestampMs: number }) => void,
-  ) => Promise<{ remove: () => void }>;
+interface CapacitorEyeGuardPlugin {
+  ensureStarted: () => Promise<{ state: EyeState; settings: UserSettings }>;
+  getSnapshot: () => Promise<{ state: EyeState; settings: UserSettings }>;
+  performAction: (args: { action: BreakActionType; snoozeSec?: number }) => Promise<void>;
+  updateSettings: (args: { patch: Partial<UserSettings> }) => Promise<void>;
+  getGuardHealth: () => Promise<AndroidGuardHealth>;
+  openBatterySettings: () => Promise<void>;
+  openNotificationSettings: () => Promise<void>;
+  addListener?: (
+    event: 'stateUpdate',
+    cb: (data: { state: EyeState; settings: UserSettings }) => void,
+  ) => Promise<{ remove: () => void }> | { remove: () => void };
 }
 
 declare global {
   interface Window {
-    antiEyeDesktop?: DesktopBridgeApi;
+    antiEyeDesktop?: AntiEyeDesktopApi;
     Capacitor?: {
       isNativePlatform?: () => boolean;
-      getPlatform?: () => string;
       Plugins?: {
         EyeGuard?: CapacitorEyeGuardPlugin;
       };
@@ -104,246 +64,269 @@ declare global {
   }
 }
 
-export interface LocalClientConfig {
-  deviceId: string;
-  deviceName: string;
-  platform: PlatformType;
-  serverUrl: string;
-  syncKey: string;
-}
-
-const CONFIG_STORAGE_KEY = 'anti_eye_client_config_v1';
-
-export function detectPlatform(): PlatformType {
-  if (typeof window === 'undefined') return 'web';
-  if (window.antiEyeDesktop?.isElectron) {
-    return window.antiEyeDesktop.platform || 'windows';
-  }
-  const capPlat = window.Capacitor?.getPlatform?.();
-  if (capPlat === 'android') return 'android';
-  if (capPlat === 'ios') return 'ios';
-
-  const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes('android')) return 'android';
-  if (ua.includes('iphone') || ua.includes('ipad')) return 'ios';
-  if (ua.includes('windows')) return 'windows';
-  if (ua.includes('mac os')) return 'macos';
-  if (ua.includes('linux')) return 'linux';
-  return 'web';
-}
-
-function defaultDeviceName(platform: PlatformType): string {
-  switch (platform) {
-    case 'windows':
-      return 'Windows 电脑';
-    case 'android':
-      return 'Android 手机';
-    case 'macos':
-      return 'Mac 电脑';
-    case 'ios':
-      return 'iPhone';
-    case 'linux':
-      return 'Linux 电脑';
-    default:
-      return '浏览器设备';
-  }
-}
-
-function randomId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+export function isElectronDesktop(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.antiEyeDesktop);
 }
 
 export function isCapacitorNative(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
+}
+
+export function isMobileViewport(): boolean {
   if (typeof window === 'undefined') return false;
-  return Boolean(window.Capacitor?.isNativePlatform?.());
+  return window.innerWidth < 768 || isCapacitorNative();
 }
 
-function defaultServerUrl(): string {
-  if (typeof window === 'undefined') return 'http://127.0.0.1:3847';
-  // 在 Capacitor Android 原生 App 内，window.location.origin 是手机本地的 http://localhost，并非同步服务器
-  if (isCapacitorNative()) {
-    return '';
-  }
-  if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
-    // Vite 开发服务器端口 5173 默认转发至 3847
-    if (window.location.port === '5173') {
-      return `${window.location.protocol}//${window.location.hostname}:3847`;
-    }
-    return window.location.origin;
-  }
-  return 'http://127.0.0.1:3847';
+export function getAndroidEyeGuardPlugin(): CapacitorEyeGuardPlugin | null {
+  if (!isCapacitorNative()) return null;
+  return window.Capacitor?.Plugins?.EyeGuard ?? null;
 }
 
-function sanitizeServerUrl(raw: string): string {
-  const cleaned = (raw || '').trim().replace(/\/+$/, '');
-  if (!cleaned) return '';
-  // 防止 Android 原生 App 误连手机自身的 localhost / 127.0.0.1
-  if (isCapacitorNative() && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned)) {
-    return '';
-  }
-  return cleaned;
-}
-
-export function loadClientConfig(): LocalClientConfig {
-  const platform = detectPlatform();
-  let saved: Partial<LocalClientConfig> = {};
-  try {
-    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
-    if (raw) saved = JSON.parse(raw) as Partial<LocalClientConfig>;
-  } catch {
-    // ignore
-  }
-
-  // 支持 Android 扫描桌面端配对二维码自动填入 syncKey 与 serverUrl
-  const params = new URLSearchParams(window.location.search);
-  const urlSyncKey = params.get('syncKey');
-  const urlServer = params.get('server');
-
-  const config: LocalClientConfig = {
-    deviceId: saved.deviceId || randomId(),
-    deviceName: saved.deviceName || defaultDeviceName(platform),
-    platform,
-    serverUrl: sanitizeServerUrl(urlServer || saved.serverUrl || defaultServerUrl()),
-    syncKey: (urlSyncKey || saved.syncKey || 'my-anti-eye-room').trim(),
+export interface AppSnapshot {
+  state: EyeState;
+  settings: UserSettings;
+  desktop: {
+    autoLaunch: boolean;
+    trayLowMemoryMode: boolean;
+    manualGameMode: boolean;
   };
-
-  saveClientConfig(config);
-
-  // 清理地址栏里的敏感 syncKey 参数
-  if (urlSyncKey || urlServer) {
-    const cleanUrl = new URL(window.location.href);
-    cleanUrl.searchParams.delete('syncKey');
-    cleanUrl.searchParams.delete('server');
-    window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
-  }
-
-  return config;
 }
 
-export function saveClientConfig(config: LocalClientConfig): void {
+const WEB_SETTINGS_STORAGE = 'anti_eye_v2_web_settings';
+
+function loadWebSettings(): UserSettings {
   try {
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    const raw = localStorage.getItem(WEB_SETTINGS_STORAGE);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<UserSettings>) };
   } catch {
-    // ignore
-  }
-}
-
-export function requestBrowserNotificationPermission(): void {
-  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-    Notification.requestPermission().catch(() => {});
-  }
-}
-
-export function showNativeBreakNotification(title: string, body: string): void {
-  if (navigator.vibrate) {
-    navigator.vibrate([220, 100, 220]);
-  }
-  if (window.antiEyeDesktop?.notifyBreak) {
-    window.antiEyeDesktop.notifyBreak({ title, body });
-    return;
-  }
-  if (window.Capacitor?.Plugins?.EyeGuard) {
-    window.Capacitor.Plugins.EyeGuard.notifyBreak({ title, body }).catch(() => {});
-    return;
-  }
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification(title, {
-        body,
-        icon: '/icons/icon.svg',
-        tag: 'anti-eye-break',
-      });
-    } catch {
-      // SW notification fallback
-      navigator.serviceWorker?.ready
-        .then((reg) => reg.showNotification(title, { body, icon: '/icons/icon.svg', tag: 'anti-eye-break' }))
-        .catch(() => {});
-    }
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
 /**
- * 统一跨平台活跃感知器：
- * - Windows Electron：监听系统级键鼠空闲 + 锁屏/休眠
- * - Android Capacitor：监听原生前台服务亮屏/息屏广播
- * - Android/Web PWA：监听页面可见性 + 触摸/交互活跃超时
+ * 统一跨端控制器（Anti-Eye v2.0 纯净版）：
+ * - Windows Electron：直连主进程引擎 IPC（零 HTTP / 零 WebSocket）；
+ * - Android Capacitor：直连原生 EyeGuardService 引擎（息屏/切后台永不归零）；
+ * - 浏览器预览模式：纯本地 @anti-eye/shared 内存状态机。
  */
-export function startPlatformActivityWatcher(opts: {
-  idleDetectSec: number;
-  onActive: () => void;
-  onIdle: (lastInputAtMs: number) => void;
-}): () => void {
-  // 1. Electron Windows 原生监听
-  if (window.antiEyeDesktop?.isElectron) {
-    window.antiEyeDesktop.setIdleThreshold(opts.idleDetectSec).catch(() => {});
-    return window.antiEyeDesktop.onActivityChange((ev) => {
-      if (ev.isActive) {
-        opts.onActive();
-      } else {
-        opts.onIdle(ev.lastInputAtMs);
+export class AntiEyeController {
+  private listeners = new Set<(snap: AppSnapshot) => void>();
+  private soundListeners = new Set<(kind: 'break_due' | 'rest_complete') => void>();
+  private cleanups: Array<() => void> = [];
+  private snapshot: AppSnapshot;
+
+  constructor() {
+    const settings = loadWebSettings();
+    const initial = createInitialState(Date.now());
+    const activeInit =
+      isElectronDesktop() || isCapacitorNative()
+        ? initial
+        : onLocalActive(initial, settings, Date.now()).state;
+    this.snapshot = {
+      state: activeInit,
+      settings,
+      desktop: { autoLaunch: false, trayLowMemoryMode: true, manualGameMode: false },
+    };
+  }
+
+  getSnapshot(): AppSnapshot {
+    return this.snapshot;
+  }
+
+  subscribe(cb: (snap: AppSnapshot) => void): () => void {
+    this.listeners.add(cb);
+    cb(this.snapshot);
+    return () => this.listeners.delete(cb);
+  }
+
+  onSoundCue(cb: (kind: 'break_due' | 'rest_complete') => void): () => void {
+    this.soundListeners.add(cb);
+    return () => this.soundListeners.delete(cb);
+  }
+
+  private emit(): void {
+    for (const cb of this.listeners) cb(this.snapshot);
+  }
+
+  private emitSound(kind: 'break_due' | 'rest_complete'): void {
+    for (const cb of this.soundListeners) cb(kind);
+  }
+
+  async start(): Promise<void> {
+    if (isElectronDesktop() && window.antiEyeDesktop) {
+      const api = window.antiEyeDesktop;
+      const snap = await api.getSnapshot();
+      this.snapshot = snap;
+      this.emit();
+
+      this.cleanups.push(
+        api.onStateUpdate((next) => {
+          this.snapshot = next;
+          this.emit();
+        }),
+      );
+      this.cleanups.push(
+        api.onSoundCue((kind) => {
+          this.emitSound(kind === 'rest_complete' ? 'rest_complete' : 'break_due');
+        }),
+      );
+      return;
+    }
+
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin) {
+      try {
+        const res = await Promise.resolve(androidPlugin.ensureStarted());
+        if (res?.state && res?.settings) {
+          this.snapshot = {
+            ...this.snapshot,
+            state: res.state,
+            settings: { ...DEFAULT_SETTINGS, ...res.settings },
+          };
+          this.emit();
+        }
+      } catch {
+        // ignore
       }
-    });
+
+      if (androidPlugin.addListener) {
+        try {
+          const handle = await Promise.resolve(
+            androidPlugin.addListener('stateUpdate', (data) => {
+              if (!data?.state) return;
+              this.snapshot = {
+                ...this.snapshot,
+                state: data.state,
+                settings: data.settings
+                  ? { ...DEFAULT_SETTINGS, ...data.settings }
+                  : this.snapshot.settings,
+              };
+              this.emit();
+            }),
+          );
+          if (handle && typeof handle.remove === 'function') {
+            this.cleanups.push(() => handle.remove());
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 回到前台时立刻向原生引擎同步一次最新快照
+      const onVis = () => {
+        if (!document.hidden) {
+          Promise.resolve(androidPlugin.getSnapshot())
+            .then((res) => {
+              if (res?.state) {
+                this.snapshot = {
+                  ...this.snapshot,
+                  state: res.state,
+                  settings: res.settings
+                    ? { ...DEFAULT_SETTINGS, ...res.settings }
+                    : this.snapshot.settings,
+                };
+                this.emit();
+              }
+            })
+            .catch(() => {});
+        }
+      };
+      document.addEventListener('visibilitychange', onVis);
+      this.cleanups.push(() => document.removeEventListener('visibilitychange', onVis));
+      return;
+    }
+
+    // 纯浏览器本地预览回退模式
+    const timer = window.setInterval(() => {
+      const res = tickEyeState(this.snapshot.state, this.snapshot.settings, true, Date.now());
+      if (res.changed) {
+        this.snapshot = { ...this.snapshot, state: res.state };
+        this.emit();
+        if (res.effects.breakDue || res.effects.restStarted) this.emitSound('break_due');
+        if (res.effects.restCompleted) this.emitSound('rest_complete');
+      }
+    }, 1000);
+    this.cleanups.push(() => window.clearInterval(timer));
   }
 
-  // 2. Capacitor Android 原生 APK 模式：
-  // 关键修复：手机端亮屏/息屏活跃状态完全交由原生 EyeGuardService.kt（监听系统 ACTION_SCREEN_OFF / ACTION_USER_PRESENT）
-  // 切勿在 WebView 的 visibilitychange(hidden) 里上报 device.idle！否则切去刷微信/B站就会被误判息屏并 20 秒后归零。
-  if (isCapacitorNative()) {
-    return () => {};
+  async performAction(action: BreakActionType, snoozeSec?: number): Promise<void> {
+    if (isElectronDesktop() && window.antiEyeDesktop) {
+      await window.antiEyeDesktop.performAction(action, snoozeSec);
+      return;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin) {
+      await Promise.resolve(androidPlugin.performAction({ action, snoozeSec }));
+      return;
+    }
+    const res = applyBreakAction(
+      this.snapshot.state,
+      this.snapshot.settings,
+      action,
+      true,
+      Date.now(),
+      snoozeSec,
+    );
+    this.snapshot = { ...this.snapshot, state: res.state };
+    this.emit();
   }
 
-  // 3. 普通网页 / 浏览器 PWA 监听
-  const cleanups: Array<() => void> = [];
-  let lastInputAt = Date.now();
-  let isCurrentlyActive = document.visibilityState === 'visible';
-  if (isCurrentlyActive) {
-    opts.onActive();
+  async updateSettings(patch: Partial<UserSettings>): Promise<void> {
+    if (isElectronDesktop() && window.antiEyeDesktop) {
+      const res = await window.antiEyeDesktop.updateSettings(patch);
+      if (res?.settings) {
+        this.snapshot = {
+          ...this.snapshot,
+          state: res.state ?? this.snapshot.state,
+          settings: res.settings,
+        };
+        this.emit();
+      }
+      return;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin) {
+      await Promise.resolve(androidPlugin.updateSettings({ patch }));
+      return;
+    }
+    const updated = { ...this.snapshot.settings, ...patch, updatedAtMs: Date.now() };
+    try {
+      localStorage.setItem(WEB_SETTINGS_STORAGE, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    this.snapshot = { ...this.snapshot, settings: updated };
+    this.emit();
   }
 
-  const markUserInput = () => {
-    lastInputAt = Date.now();
-    if (!isCurrentlyActive && document.visibilityState === 'visible') {
-      isCurrentlyActive = true;
-      opts.onActive();
+  async setManualGameMode(enabled: boolean): Promise<void> {
+    if (!window.antiEyeDesktop) return;
+    await window.antiEyeDesktop.setManualGameMode(enabled);
+  }
+
+  async setAutoLaunch(enabled: boolean): Promise<void> {
+    if (!window.antiEyeDesktop) return;
+    const actual = await window.antiEyeDesktop.setAutoLaunch(enabled);
+    this.snapshot = { ...this.snapshot, desktop: { ...this.snapshot.desktop, autoLaunch: actual } };
+    this.emit();
+  }
+
+  async setTrayLowMemoryMode(enabled: boolean): Promise<void> {
+    if (!window.antiEyeDesktop) return;
+    const actual = await window.antiEyeDesktop.setTrayLowMemoryMode(enabled);
+    this.snapshot = { ...this.snapshot, desktop: { ...this.snapshot.desktop, trayLowMemoryMode: actual } };
+    this.emit();
+  }
+
+  destroy(): void {
+    for (const fn of this.cleanups) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
     }
-  };
-
-  const handleVisibility = () => {
-    if (document.visibilityState === 'visible') {
-      lastInputAt = Date.now();
-      isCurrentlyActive = true;
-      opts.onActive();
-    } else {
-      isCurrentlyActive = false;
-      opts.onIdle(Date.now());
-    }
-  };
-
-  const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
-  events.forEach((name) => window.addEventListener(name, markUserInput, { passive: true }));
-  document.addEventListener('visibilitychange', handleVisibility);
-
-  const idleCheckTimer = window.setInterval(() => {
-    if (
-      isCurrentlyActive &&
-      document.visibilityState === 'visible' &&
-      Date.now() - lastInputAt >= opts.idleDetectSec * 1000
-    ) {
-      isCurrentlyActive = false;
-      opts.onIdle(lastInputAt);
-    }
-  }, 5000);
-
-  cleanups.push(() => {
-    events.forEach((name) => window.removeEventListener(name, markUserInput));
-    document.removeEventListener('visibilitychange', handleVisibility);
-    clearInterval(idleCheckTimer);
-  });
-
-  return () => {
-    cleanups.forEach((fn) => fn());
-  };
+    this.cleanups = [];
+  }
 }

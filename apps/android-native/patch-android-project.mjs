@@ -16,13 +16,15 @@ if (!fs.existsSync(androidDir)) {
   process.exit(1);
 }
 
-// 1. 注入全部 Kotlin 原生守护服务与插件源码
+// 1. 注入 v2.0 纯净版 Kotlin 原生守护服务与插件源码（零第三方网络/扫码库依赖！）
 fs.mkdirSync(javaPkgDir, { recursive: true });
-for (const file of ['OfflineStore.kt', 'EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
+for (const file of ['EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
   fs.copyFileSync(path.join(__dirname, file), path.join(javaPkgDir, file));
 }
-const oldJavaMain = path.join(javaPkgDir, 'MainActivity.java');
-if (fs.existsSync(oldJavaMain)) fs.unlinkSync(oldJavaMain);
+for (const obsolete of ['MainActivity.java', 'OfflineStore.kt']) {
+  const f = path.join(javaPkgDir, obsolete);
+  if (fs.existsSync(f)) fs.unlinkSync(f);
+}
 
 // 2. 在根 build.gradle 加入 Kotlin Gradle Plugin
 let rootGradle = fs.readFileSync(rootBuildGradle, 'utf8');
@@ -34,7 +36,7 @@ if (!rootGradle.includes('kotlin-gradle-plugin')) {
   fs.writeFileSync(rootBuildGradle, rootGradle, 'utf8');
 }
 
-// 3. 在 app/build.gradle 中加入 Kotlin 插件、统一 Java/Kotlin 21 Toolchain 与 OkHttp 依赖
+// 3. 在 app/build.gradle 中加入 Kotlin 插件与统一 Java/Kotlin 21 Toolchain（移除 OkHttp/ZXing，大幅瘦身）
 let gradle = fs.readFileSync(appBuildGradle, 'utf8');
 if (!gradle.includes('org.jetbrains.kotlin.android')) {
   gradle = gradle.replace(
@@ -59,17 +61,11 @@ if (!gradle.includes('compileOptions')) {
     }`,
   );
 }
-if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
-  gradle = gradle.replace(
-    'dependencies {',
-    'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"\n    implementation "com.journeyapps:zxing-android-embedded:4.3.0"',
-  );
-}
 
-// 3.5 自动递增 versionCode 与固定正式 Release 签名配置（通过环境变量读取密钥，绝不写入明文）
+// 3.5 自动递增 versionCode 与固定正式 Release 签名配置（覆盖升级无缝保留权限）
 const rawCode = Number(process.env.ANDROID_VERSION_CODE || 1);
 const versionCode = Number.isFinite(rawCode) ? 100 + rawCode : 101;
-const versionName = (process.env.ANDROID_VERSION_NAME || '1.3.2').trim();
+const versionName = (process.env.ANDROID_VERSION_NAME || '2.0.0').trim();
 gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
 gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
 
@@ -98,18 +94,18 @@ android {
 
 fs.writeFileSync(appBuildGradle, gradle, 'utf8');
 
-// 4. 在 AndroidManifest.xml 注入权限、明文局域网允许、前台服务与开机自启广播接收器
+// 4. 在 AndroidManifest.xml 注入最小必要权限（移除 CAMERA）、前台服务（stopWithTask=false）与开机自启
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 const requiredPermissions = [
   'android.permission.INTERNET',
   'android.permission.ACCESS_NETWORK_STATE',
-  'android.permission.CAMERA',
+  'android.permission.ACCESS_WIFI_STATE',
+  'android.permission.CHANGE_WIFI_MULTICAST_STATE',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',
-  'android.permission.USE_FULL_SCREEN_INTENT',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 
@@ -120,10 +116,6 @@ for (const perm of requiredPermissions) {
       `<uses-permission android:name="${perm}" />\n    <application`,
     );
   }
-}
-
-if (!manifest.includes('android:usesCleartextTraffic')) {
-  manifest = manifest.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
 }
 
 if (!manifest.includes('.EyeGuardService')) {
@@ -166,7 +158,6 @@ function copyDirRecursive(src, dest) {
   }
 }
 if (fs.existsSync(customResDir)) {
-  // 清理 Capacitor 默认矢量占位图标，避免与我们的 PNG 冲突
   for (const oldFile of [
     path.join(targetResDir, 'drawable', 'ic_launcher_background.xml'),
     path.join(targetResDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
@@ -176,4 +167,4 @@ if (fs.existsSync(customResDir)) {
   copyDirRecursive(customResDir, targetResDir);
 }
 
-console.log('✅ 已成功将 Anti-Eye 原生后台守护服务与专属 MD3 图标注入 Capacitor Android 工程！');
+console.log('✅ 已成功将 Anti-Eye v2.0 纯净版原生守护服务与 MD3 图标注入 Capacitor Android 工程！');

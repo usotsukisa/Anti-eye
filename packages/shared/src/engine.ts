@@ -1,15 +1,11 @@
 import {
-  ActivitySegment,
   BreakActionType,
-  BreakRecord,
   BreakType,
-  DevicePresence,
-  EyeStateSnapshot,
-  PlatformType,
+  EyeState,
+  PeerInfo,
+  UdpRelayPacket,
   UserSettings,
 } from './types.js';
-
-export const DEFAULT_LEASE_MS = 90_000; // 活跃设备租约 90s（客户端每 30-45s 续期）
 
 export const DEFAULT_GAME_PROCESSES: string[] = [
   'League of Legends',
@@ -37,12 +33,14 @@ export const DEFAULT_GAME_PROCESSES: string[] = [
 ];
 
 export const DEFAULT_SETTINGS: UserSettings = {
-  workDurationSec: 20 * 60,     // 20 分钟
-  shortBreakSec: 20,            // 20 秒
-  longBreakSec: 5 * 60,         // 5 分钟
+  workDurationSec: 20 * 60,
+  shortBreakSec: 20,
+  longBreakSec: 5 * 60,
   cyclesPerLongBreak: 3,
   autoResetIdleSec: 20,
   idleDetectSec: 45,
+  autoStartRest: true,       // 行业高效零点击默认开启：提前 15s 预告 -> 到点自动开始 20s 远眺
+  preBreakWarnSec: 15,
   reminderMode: 'gentle',
   soundEnabled: true,
   dndEnabled: false,
@@ -54,7 +52,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   updatedAtMs: 0,
 };
 
-export function createInitialState(nowMs: number = Date.now()): EyeStateSnapshot {
+export function createInitialState(nowMs: number = Date.now()): EyeState {
   return {
     phase: 'IDLE',
     accumulatedActiveMs: 0,
@@ -65,15 +63,13 @@ export function createInitialState(nowMs: number = Date.now()): EyeStateSnapshot
     snoozeUntilMs: null,
     currentBreakType: 'short',
     cycleCount: 0,
-    primaryDeviceId: null,
-    primaryDeviceName: null,
-    primaryDevicePlatform: null,
-    lastHandoff: null,
-    activeDeviceIds: [],
+    preBreakWarned: false,
     inGame: false,
     gameName: null,
     breakDeferredByGame: false,
-    version: 1,
+    afterGame: false,
+    peer: null,
+    handoffNotice: null,
     updatedAtMs: nowMs,
   };
 }
@@ -100,14 +96,10 @@ export function isWithinDndWindow(settings: UserSettings, nowMs: number): boolea
   const start = parseMin(settings.dndStart);
   const end = parseMin(settings.dndEnd);
   if (start === end) return false;
-  if (start < end) {
-    return current >= start && current < end;
-  }
-  // 跨午夜，如 23:00 -> 07:30
-  return current >= start || current < end;
+  return start < end ? current >= start && current < end : current >= start || current < end;
 }
 
-export function computeEffectiveActiveMs(state: EyeStateSnapshot, nowMs: number): number {
+export function computeEffectiveActiveMs(state: EyeState, nowMs: number): number {
   if (state.phase === 'ACTIVE' && state.activeSegmentStartMs !== null) {
     return state.accumulatedActiveMs + Math.max(0, nowMs - state.activeSegmentStartMs);
   }
@@ -118,11 +110,11 @@ export interface CountdownView {
   remainingMs: number;
   totalMs: number;
   elapsedMs: number;
-  progress: number; // 0 ~ 1
+  progress: number;
 }
 
 export function computeCountdown(
-  state: EyeStateSnapshot,
+  state: EyeState,
   settings: UserSettings,
   nowMs: number,
 ): CountdownView {
@@ -132,12 +124,7 @@ export function computeCountdown(
     const totalMs = Math.max(1000, getBreakDurationMs(state.currentBreakType, settings));
     const remainingMs = Math.max(0, state.restEndsAtMs - nowMs);
     const elapsedMs = Math.max(0, totalMs - remainingMs);
-    return {
-      remainingMs,
-      totalMs,
-      elapsedMs,
-      progress: Math.min(1, elapsedMs / totalMs),
-    };
+    return { remainingMs, totalMs, elapsedMs, progress: Math.min(1, elapsedMs / totalMs) };
   }
 
   if (state.phase === 'SNOOZED' && state.snoozeUntilMs !== null) {
@@ -152,12 +139,7 @@ export function computeCountdown(
   }
 
   if (state.phase === 'BREAK_DUE') {
-    return {
-      remainingMs: 0,
-      totalMs: workTotalMs,
-      elapsedMs: workTotalMs,
-      progress: 1,
-    };
+    return { remainingMs: 0, totalMs: workTotalMs, elapsedMs: workTotalMs, progress: 1 };
   }
 
   if (state.phase === 'ACTIVE') {
@@ -174,645 +156,470 @@ export function computeCountdown(
     };
   }
 
-  // IDLE 或 PAUSED
   const elapsedMs = state.accumulatedActiveMs;
-  const remainingMs = Math.max(0, workTotalMs - elapsedMs);
   return {
-    remainingMs,
+    remainingMs: Math.max(0, workTotalMs - elapsedMs),
     totalMs: workTotalMs,
     elapsedMs: Math.min(workTotalMs, elapsedMs),
     progress: Math.min(1, elapsedMs / workTotalMs),
   };
 }
 
-export interface MergedInterval {
-  startedAtMs: number;
-  endedAtMs: number;
-}
-
-/**
- * 扫描线区间并集归并（Sweep-Line Interval Union Merge）
- * 确保多设备同时亮屏时不重复叠加用眼时长
- */
-export function mergeActivityIntervals(
-  segments: Pick<ActivitySegment, 'startedAtMs' | 'endedAtMs'>[],
-): { intervals: MergedInterval[]; totalMs: number; longestMs: number } {
-  const valid = segments
-    .filter((s) => Number.isFinite(s.startedAtMs) && Number.isFinite(s.endedAtMs) && s.endedAtMs > s.startedAtMs)
-    .map((s) => ({ startedAtMs: s.startedAtMs, endedAtMs: s.endedAtMs }))
-    .sort((a, b) => a.startedAtMs - b.startedAtMs);
-
-  if (valid.length === 0) {
-    return { intervals: [], totalMs: 0, longestMs: 0 };
-  }
-
-  const merged: MergedInterval[] = [valid[0]];
-  for (let i = 1; i < valid.length; i++) {
-    const cur = valid[i];
-    const last = merged[merged.length - 1];
-    if (cur.startedAtMs <= last.endedAtMs) {
-      if (cur.endedAtMs > last.endedAtMs) {
-        last.endedAtMs = cur.endedAtMs;
-      }
-    } else {
-      merged.push({ ...cur });
-    }
-  }
-
-  let totalMs = 0;
-  let longestMs = 0;
-  for (const iv of merged) {
-    const dur = iv.endedAtMs - iv.startedAtMs;
-    totalMs += dur;
-    if (dur > longestMs) longestMs = dur;
-  }
-
-  return { intervals: merged, totalMs, longestMs };
-}
-
-export interface TransitionResult {
-  state: EyeStateSnapshot;
-  devices: DevicePresence[];
-  breakTriggered?: boolean;
+export interface EngineEffects {
+  preBreakWarning?: boolean;
+  breakDue?: boolean;
+  restStarted?: boolean;
+  restCompleted?: boolean;
   afterGame?: boolean;
-  breakRecord?: Omit<BreakRecord, 'id'>;
+}
+
+export interface EngineResult {
+  state: EyeState;
+  effects: EngineEffects;
   changed: boolean;
 }
 
-function getActiveDevices(devices: DevicePresence[]): DevicePresence[] {
-  return devices.filter((d) => d.isActive);
+function isPeerFreshlyActive(peer: PeerInfo | null, nowMs: number): boolean {
+  return Boolean(peer && peer.active && nowMs - peer.lastSeenMs < 75_000);
 }
 
 /**
- * 设备上报活跃（或心跳续期）
+ * 本机变为活跃（Windows 检测到键鼠活动 / Android 亮屏解锁）
  */
-export function applyDeviceActive(
-  prevState: EyeStateSnapshot,
-  prevDevices: DevicePresence[],
+export function onLocalActive(
+  prev: EyeState,
   settings: UserSettings,
-  input: {
-    deviceId: string;
-    deviceName?: string;
-    platform?: PlatformType;
-    nowMs: number;
-    leaseMs?: number;
-  },
-): TransitionResult {
-  const nowMs = input.nowMs;
-  const leaseMs = input.leaseMs ?? DEFAULT_LEASE_MS;
-  const devices = prevDevices.map((d) => ({ ...d }));
-
-  let device = devices.find((d) => d.deviceId === input.deviceId);
-  if (!device) {
-    device = {
-      deviceId: input.deviceId,
-      deviceName: input.deviceName ?? '未知设备',
-      platform: input.platform ?? 'web',
-      isActive: true,
-      connected: true,
-      lastInputAtMs: nowMs,
-      leaseExpiresAtMs: nowMs + leaseMs,
-      lastSeenAtMs: nowMs,
-    };
-    devices.push(device);
-  } else {
-    device.isActive = true;
-    device.connected = true;
-    device.lastInputAtMs = nowMs;
-    device.leaseExpiresAtMs = nowMs + leaseMs;
-    device.lastSeenAtMs = nowMs;
-    if (input.deviceName) device.deviceName = input.deviceName;
-    if (input.platform) device.platform = input.platform;
+  nowMs: number,
+): EngineResult {
+  if (prev.phase === 'PAUSED' || prev.phase === 'RESTING' || prev.phase === 'BREAK_DUE' || prev.phase === 'SNOOZED') {
+    return { state: prev, effects: {}, changed: false };
   }
 
-  const activeDeviceIds = getActiveDevices(devices).map((d) => d.deviceId);
-  const state: EyeStateSnapshot = {
-    ...prevState,
-    activeDeviceIds,
+  const workMs = settings.workDurationSec * 1000;
+  const resetMs = settings.autoResetIdleSec * 1000;
+  const longResetMs = settings.longBreakSec * 1000;
+
+  if (prev.phase === 'ACTIVE') {
+    return { state: prev, effects: {}, changed: false };
+  }
+
+  // 从 IDLE 恢复：检查本机空闲间隙以及局域网对端设备的接力进度
+  let baseElapsedMs = 0;
+  let handoffNotice: string | null = null;
+  let cycleCount = prev.cycleCount;
+
+  const localGapMs = prev.lastActiveAtMs !== null ? Math.max(0, nowMs - prev.lastActiveAtMs) : Infinity;
+  if (localGapMs < resetMs && prev.accumulatedActiveMs > 0) {
+    baseElapsedMs = prev.accumulatedActiveMs;
+  } else if (localGapMs >= longResetMs) {
+    cycleCount = 0;
+  }
+
+  // 检查局域网对端是否在自然休息阈值内活跃过（无感接力！）
+  if (prev.peer && prev.peer.elapsedMs > baseElapsedMs) {
+    const peerGapMs = prev.peer.active ? 0 : Math.max(0, nowMs - prev.peer.lastActiveMs);
+    if (peerGapMs < resetMs && nowMs - prev.peer.lastSeenMs < 90_000) {
+      baseElapsedMs = Math.min(workMs - 5000, prev.peer.elapsedMs);
+      const gapSec = Math.round(peerGapMs / 1000);
+      handoffNotice =
+        gapSec > 0
+          ? `已从 ${prev.peer.deviceName} 无缝接力（间隔 ${gapSec} 秒）`
+          : `正在与 ${prev.peer.deviceName} 协同护眼`;
+    }
+  }
+
+  const remainingMs = Math.max(5000, workMs - baseElapsedMs);
+  const next: EyeState = {
+    ...prev,
+    phase: 'ACTIVE',
+    accumulatedActiveMs: baseElapsedMs,
+    activeSegmentStartMs: nowMs,
+    nextBreakAtMs: nowMs + remainingMs,
+    currentBreakType: getNextBreakType(cycleCount, settings),
+    cycleCount,
+    preBreakWarned: remainingMs <= settings.preBreakWarnSec * 1000,
+    handoffNotice,
+    afterGame: false,
     updatedAtMs: nowMs,
   };
 
-  let breakRecord: Omit<BreakRecord, 'id'> | undefined;
-  let changed = false;
-
-  // 检测是否切换了主用设备（跨端接力提示）
-  const switchedDevice =
-    prevState.primaryDeviceId !== null &&
-    prevState.primaryDeviceId !== device.deviceId;
-
-  if (prevState.phase === 'PAUSED') {
-    // 暂停状态下仅更新设备在线与活跃列表，不恢复计时
-    state.primaryDeviceId = device.deviceId;
-    state.primaryDeviceName = device.deviceName;
-    state.primaryDevicePlatform = device.platform;
-    if (
-      prevState.primaryDeviceId !== state.primaryDeviceId ||
-      prevState.activeDeviceIds.join(',') !== activeDeviceIds.join(',')
-    ) {
-      state.version += 1;
-      changed = true;
-    }
-    return { state, devices, changed };
-  }
-
-  if (prevState.phase === 'RESTING' || prevState.phase === 'BREAK_DUE' || prevState.phase === 'SNOOZED') {
-    // 更新主活跃设备，使提醒准确跟随当前活跃设备
-    state.primaryDeviceId = device.deviceId;
-    state.primaryDeviceName = device.deviceName;
-    state.primaryDevicePlatform = device.platform;
-    if (
-      prevState.primaryDeviceId !== state.primaryDeviceId ||
-      prevState.activeDeviceIds.join(',') !== activeDeviceIds.join(',')
-    ) {
-      state.version += 1;
-      changed = true;
-    }
-    return { state, devices, changed };
-  }
-
-  const workDurationMs = settings.workDurationSec * 1000;
-
-  if (prevState.phase === 'IDLE') {
-    const gapMs =
-      prevState.lastActiveAtMs !== null ? Math.max(0, nowMs - prevState.lastActiveAtMs) : Infinity;
-    const autoResetMs = settings.autoResetIdleSec * 1000;
-    const longResetMs = settings.longBreakSec * 1000;
-
-    if (prevState.lastActiveAtMs !== null && gapMs < autoResetMs && prevState.accumulatedActiveMs > 0) {
-      // 无缝接力！空闲间隔小于自然休息阈值，保留已累计用眼时长
-      state.phase = 'ACTIVE';
-      state.activeSegmentStartMs = nowMs;
-      const remainingMs = Math.max(0, workDurationMs - prevState.accumulatedActiveMs);
-      state.nextBreakAtMs = nowMs + remainingMs;
-      if (switchedDevice && prevState.primaryDeviceId && prevState.primaryDeviceName && prevState.primaryDevicePlatform) {
-        state.lastHandoff = {
-          fromDeviceId: prevState.primaryDeviceId,
-          fromDeviceName: prevState.primaryDeviceName,
-          fromPlatform: prevState.primaryDevicePlatform,
-          toDeviceId: device.deviceId,
-          toDeviceName: device.deviceName,
-          toPlatform: device.platform,
-          gapSec: Math.round(gapMs / 1000),
-          atMs: nowMs,
-        };
-      }
-    } else {
-      // 达到自然休息阈值或首次启动：自动重置本轮用眼计时
-      if (prevState.lastActiveAtMs !== null && prevState.accumulatedActiveMs >= 60_000 && gapMs >= autoResetMs) {
-        breakRecord = {
-          deviceId: null,
-          breakType: 'auto_rest',
-          scheduledAtMs: prevState.lastActiveAtMs,
-          completedAtMs: nowMs,
-          durationSec: Math.min(3600, Math.round(gapMs / 1000)),
-          status: 'auto_rested',
-        };
-      }
-      state.phase = 'ACTIVE';
-      state.accumulatedActiveMs = 0;
-      state.activeSegmentStartMs = nowMs;
-      state.nextBreakAtMs = nowMs + workDurationMs;
-      state.lastHandoff = null;
-      if (gapMs >= longResetMs) {
-        state.cycleCount = 0;
-      }
-      state.currentBreakType = getNextBreakType(state.cycleCount, settings);
-    }
-
-    state.primaryDeviceId = device.deviceId;
-    state.primaryDeviceName = device.deviceName;
-    state.primaryDevicePlatform = device.platform;
-    state.version += 1;
-    changed = true;
-    return { state, devices, breakRecord, changed };
-  }
-
-  // 当前已处于 ACTIVE：多设备同时活跃不双倍计时，但若换了新设备则更新主设备与接力徽章
-  if (switchedDevice && prevState.primaryDeviceId && prevState.primaryDeviceName && prevState.primaryDevicePlatform) {
-    state.lastHandoff = {
-      fromDeviceId: prevState.primaryDeviceId,
-      fromDeviceName: prevState.primaryDeviceName,
-      fromPlatform: prevState.primaryDevicePlatform,
-      toDeviceId: device.deviceId,
-      toDeviceName: device.deviceName,
-      toPlatform: device.platform,
-      gapSec: 0,
-      atMs: nowMs,
-    };
-    state.primaryDeviceId = device.deviceId;
-    state.primaryDeviceName = device.deviceName;
-    state.primaryDevicePlatform = device.platform;
-    state.version += 1;
-    changed = true;
-  } else if (prevState.activeDeviceIds.join(',') !== activeDeviceIds.join(',')) {
-    state.version += 1;
-    changed = true;
-  }
-
-  return { state, devices, changed };
+  return { state: next, effects: {}, changed: true };
 }
 
 /**
- * 设备上报进入空闲（或锁屏/息屏/租约过期）
+ * 本机进入空闲（Windows 无键鼠/锁屏 / Android 息屏）
  */
-export function applyDeviceIdle(
-  prevState: EyeStateSnapshot,
-  prevDevices: DevicePresence[],
-  _settings: UserSettings,
-  input: {
-    deviceId: string;
-    lastInputAtMs?: number;
-    nowMs: number;
-  },
-): TransitionResult {
-  const nowMs = input.nowMs;
-  const devices = prevDevices.map((d) => ({ ...d }));
-  const device = devices.find((d) => d.deviceId === input.deviceId);
-  if (!device || !device.isActive) {
-    return { state: prevState, devices, changed: false };
+export function onLocalIdle(
+  prev: EyeState,
+  lastInputAtMs: number,
+  nowMs: number,
+): EngineResult {
+  if (prev.phase !== 'ACTIVE') {
+    return { state: prev, effects: {}, changed: false };
   }
-
-  const effectiveIdleAt =
-    input.lastInputAtMs !== undefined
-      ? Math.min(nowMs, Math.max(device.lastInputAtMs - 120_000, input.lastInputAtMs))
-      : nowMs;
-
-  device.isActive = false;
-  device.lastInputAtMs = effectiveIdleAt;
-  device.leaseExpiresAtMs = 0;
-  device.lastSeenAtMs = nowMs;
-
-  const remainingActive = getActiveDevices(devices);
-  const state: EyeStateSnapshot = {
-    ...prevState,
-    activeDeviceIds: remainingActive.map((d) => d.deviceId),
+  const effectiveIdleAt = Math.min(nowMs, lastInputAtMs);
+  const added =
+    prev.activeSegmentStartMs !== null ? Math.max(0, effectiveIdleAt - prev.activeSegmentStartMs) : 0;
+  const next: EyeState = {
+    ...prev,
+    phase: 'IDLE',
+    accumulatedActiveMs: prev.accumulatedActiveMs + added,
+    activeSegmentStartMs: null,
+    lastActiveAtMs: effectiveIdleAt,
+    nextBreakAtMs: null,
     updatedAtMs: nowMs,
   };
-
-  if (remainingActive.length > 0) {
-    // 仍有其他设备活跃，保持当前阶段，仅转移主设备归属
-    if (state.primaryDeviceId === device.deviceId) {
-      const nextPrimary = remainingActive.sort((a, b) => b.lastInputAtMs - a.lastInputAtMs)[0];
-      state.primaryDeviceId = nextPrimary.deviceId;
-      state.primaryDeviceName = nextPrimary.deviceName;
-      state.primaryDevicePlatform = nextPrimary.platform;
-    }
-    state.version += 1;
-    return { state, devices, changed: true };
-  }
-
-  // 所有设备均已空闲
-  if (prevState.phase === 'ACTIVE') {
-    const startMs = prevState.activeSegmentStartMs ?? effectiveIdleAt;
-    const addedMs = Math.max(0, effectiveIdleAt - startMs);
-    state.phase = 'IDLE';
-    state.accumulatedActiveMs = prevState.accumulatedActiveMs + addedMs;
-    state.activeSegmentStartMs = null;
-    state.lastActiveAtMs = effectiveIdleAt;
-    state.nextBreakAtMs = null;
-  } else {
-    state.lastActiveAtMs = state.lastActiveAtMs ?? effectiveIdleAt;
-  }
-
-  state.version += 1;
-  return { state, devices, changed: true };
+  return { state: next, effects: {}, changed: true };
 }
 
 /**
- * 用户主动执行休息/推迟/跳过/暂停/恢复/重置操作
+ * 收到局域网对端设备的 UDP 广播包（零配置无感接力）
  */
-export function applyBreakAction(
-  prevState: EyeStateSnapshot,
-  prevDevices: DevicePresence[],
+export function onPeerPacket(
+  prev: EyeState,
   settings: UserSettings,
-  input: {
-    deviceId: string;
-    action: BreakActionType;
-    snoozeSec?: number;
-    nowMs: number;
-  },
-): TransitionResult {
-  const nowMs = input.nowMs;
-  const devices = prevDevices.map((d) => ({ ...d }));
-  const hasActiveDevice = devices.some((d) => d.isActive);
-  const workDurationMs = settings.workDurationSec * 1000;
+  packet: UdpRelayPacket,
+  localActive: boolean,
+  nowMs: number,
+): EngineResult {
+  const peer: PeerInfo = {
+    deviceId: packet.deviceId,
+    deviceName: packet.deviceName,
+    platform: packet.platform,
+    active: packet.active,
+    inGame: packet.inGame,
+    gameName: packet.gameName,
+    lastSeenMs: nowMs,
+    lastActiveMs: packet.active ? nowMs : prev.peer?.lastActiveMs ?? nowMs,
+    elapsedMs: Math.max(0, packet.elapsedMs),
+  };
 
-  const state: EyeStateSnapshot = {
-    ...prevState,
-    breakDeferredByGame: false,
+  let state: EyeState = {
+    ...prev,
+    peer,
     updatedAtMs: nowMs,
-    version: prevState.version + 1,
   };
 
-  let breakRecord: Omit<BreakRecord, 'id'> | undefined;
-
-  switch (input.action) {
-    case 'start_rest': {
-      const breakType =
-        prevState.phase === 'BREAK_DUE'
-          ? prevState.currentBreakType
-          : getNextBreakType(prevState.cycleCount, settings);
-      const durationMs = getBreakDurationMs(breakType, settings);
-      state.phase = 'RESTING';
-      state.currentBreakType = breakType;
-      state.restEndsAtMs = nowMs + durationMs;
-      state.nextBreakAtMs = null;
-      state.snoozeUntilMs = null;
-      state.activeSegmentStartMs = null;
-      return { state, devices, changed: true };
-    }
-
-    case 'complete_rest': {
-      const breakType = prevState.currentBreakType;
-      const durationSec = Math.round(getBreakDurationMs(breakType, settings) / 1000);
-      breakRecord = {
-        deviceId: input.deviceId,
-        breakType,
-        scheduledAtMs: prevState.nextBreakAtMs ?? nowMs,
-        completedAtMs: nowMs,
-        durationSec,
-        status: 'completed',
-      };
-      const nextCycle = breakType === 'long' ? 0 : prevState.cycleCount + 1;
-      state.cycleCount = nextCycle;
-      state.currentBreakType = getNextBreakType(nextCycle, settings);
-      state.accumulatedActiveMs = 0;
-      state.restEndsAtMs = null;
-      state.snoozeUntilMs = null;
-      state.lastHandoff = null;
-      if (hasActiveDevice) {
-        state.phase = 'ACTIVE';
-        state.activeSegmentStartMs = nowMs;
-        state.nextBreakAtMs = nowMs + workDurationMs;
-      } else {
-        state.phase = 'IDLE';
-        state.activeSegmentStartMs = null;
-        state.nextBreakAtMs = null;
-        state.lastActiveAtMs = nowMs;
-      }
-      return { state, devices, breakRecord, changed: true };
-    }
-
-    case 'snooze': {
-      const snoozeSec = Math.max(30, Math.min(1800, input.snoozeSec ?? 300));
-      breakRecord = {
-        deviceId: input.deviceId,
-        breakType: prevState.currentBreakType,
-        scheduledAtMs: prevState.nextBreakAtMs ?? nowMs,
-        completedAtMs: null,
-        durationSec: 0,
-        status: 'snoozed',
-      };
-      state.phase = 'SNOOZED';
-      state.snoozeUntilMs = nowMs + snoozeSec * 1000;
-      state.nextBreakAtMs = state.snoozeUntilMs;
-      state.restEndsAtMs = null;
-      return { state, devices, breakRecord, changed: true };
-    }
-
-    case 'skip': {
-      breakRecord = {
-        deviceId: input.deviceId,
-        breakType: prevState.currentBreakType,
-        scheduledAtMs: prevState.nextBreakAtMs ?? nowMs,
-        completedAtMs: null,
-        durationSec: 0,
-        status: 'skipped',
-      };
-      state.accumulatedActiveMs = 0;
-      state.restEndsAtMs = null;
-      state.snoozeUntilMs = null;
-      state.lastHandoff = null;
-      if (hasActiveDevice) {
-        state.phase = 'ACTIVE';
-        state.activeSegmentStartMs = nowMs;
-        state.nextBreakAtMs = nowMs + workDurationMs;
-      } else {
-        state.phase = 'IDLE';
-        state.activeSegmentStartMs = null;
-        state.nextBreakAtMs = null;
-      }
-      return { state, devices, breakRecord, changed: true };
-    }
-
-    case 'pause': {
-      if (prevState.phase === 'ACTIVE' && prevState.activeSegmentStartMs !== null) {
-        state.accumulatedActiveMs =
-          prevState.accumulatedActiveMs + Math.max(0, nowMs - prevState.activeSegmentStartMs);
-      }
-      state.phase = 'PAUSED';
-      state.activeSegmentStartMs = null;
-      state.nextBreakAtMs = null;
-      state.restEndsAtMs = null;
-      state.snoozeUntilMs = null;
-      return { state, devices, changed: true };
-    }
-
-    case 'resume': {
-      if (hasActiveDevice) {
-        state.phase = 'ACTIVE';
-        state.activeSegmentStartMs = nowMs;
-        const remainingMs = Math.max(1000, workDurationMs - prevState.accumulatedActiveMs);
-        state.nextBreakAtMs = nowMs + remainingMs;
-      } else {
-        state.phase = 'IDLE';
-        state.activeSegmentStartMs = null;
-        state.nextBreakAtMs = null;
-      }
-      return { state, devices, changed: true };
-    }
-
-    case 'reset': {
-      state.accumulatedActiveMs = 0;
-      state.cycleCount = 0;
-      state.currentBreakType = getNextBreakType(0, settings);
-      state.restEndsAtMs = null;
-      state.snoozeUntilMs = null;
-      state.lastHandoff = null;
-      if (hasActiveDevice) {
-        state.phase = 'ACTIVE';
-        state.activeSegmentStartMs = nowMs;
-        state.nextBreakAtMs = nowMs + workDurationMs;
-      } else {
-        state.phase = 'IDLE';
-        state.activeSegmentStartMs = null;
-        state.nextBreakAtMs = null;
-      }
-      return { state, devices, changed: true };
-    }
-  }
-}
-
-/**
- * 游戏防打扰状态切换：
- * - 进入游戏：标记 inGame=true，不中断用眼累计，但暂缓所有弹窗提醒；
- * - 结束一局游戏（退出全屏/游戏进程/手动关闭）：若本局期间已经到达休息时间，立刻触发局后提醒！
- */
-export function applyGameState(
-  prevState: EyeStateSnapshot,
-  prevDevices: DevicePresence[],
-  _settings: UserSettings,
-  input: {
-    deviceId: string;
-    inGame: boolean;
-    gameName: string | null;
-    nowMs: number;
-  },
-): TransitionResult {
-  const devices = prevDevices.map((d) => ({ ...d }));
-  const nextName = input.inGame ? input.gameName || '全屏游戏' : null;
-
-  if (prevState.inGame === input.inGame && prevState.gameName === nextName) {
-    return { state: prevState, devices, changed: false };
-  }
-
-  const state: EyeStateSnapshot = {
-    ...prevState,
-    inGame: input.inGame,
-    gameName: nextName,
-    updatedAtMs: input.nowMs,
-    version: prevState.version + 1,
-  };
-
-  if (input.inGame) {
-    if (prevState.phase === 'BREAK_DUE') {
-      state.breakDeferredByGame = true;
-    }
-    return { state, devices, changed: true };
-  }
-
-  // 刚结束一局游戏！检查是否有暂缓的休息提醒
-  if (prevState.breakDeferredByGame || prevState.phase === 'BREAK_DUE') {
-    state.breakDeferredByGame = false;
-    state.phase = 'BREAK_DUE';
+  // 对端主动执行休息/推迟/暂停/恢复 -> 本机立刻同步！
+  if (packet.type === 'action' && packet.action) {
+    const actRes = applyBreakAction(state, settings, packet.action, localActive, nowMs, packet.snoozeSec);
     return {
-      state,
-      devices,
-      breakTriggered: true,
-      afterGame: true,
+      state: { ...actRes.state, peer },
+      effects: actRes.effects,
       changed: true,
     };
   }
 
-  state.breakDeferredByGame = false;
-  return { state, devices, changed: true };
+  // 对端处于游戏中（如 PC 在打游戏），避免手机端无谓响铃
+  if (packet.inGame && !localActive) {
+    state.handoffNotice = `${packet.deviceName} 正在游戏中`;
+    return { state, effects: {}, changed: true };
+  }
+
+  // 若本机也正在活跃，且对端累计用眼更长（比如刚从 PC 切过来），无缝同步较高进度（不双倍计时）
+  if (localActive && state.phase === 'ACTIVE' && packet.elapsedMs > 0) {
+    const localElapsed = computeEffectiveActiveMs(state, nowMs);
+    if (packet.elapsedMs > localElapsed + 15_000) {
+      const workMs = settings.workDurationSec * 1000;
+      const clamped = Math.min(workMs - 5000, packet.elapsedMs);
+      state = {
+        ...state,
+        accumulatedActiveMs: clamped,
+        activeSegmentStartMs: nowMs,
+        nextBreakAtMs: nowMs + Math.max(5000, workMs - clamped),
+        handoffNotice: `已从 ${packet.deviceName} 无缝接力`,
+      };
+    }
+  }
+
+  return { state, effects: {}, changed: true };
 }
 
 /**
- * 服务端定时滴答推进：处理租约过期、到点触发休息、休息倒计时自动结束
+ * 桌面游戏防打扰状态切换（对局中绝不弹窗，一局结束后立刻补弹）
  */
-export function tickState(
-  prevState: EyeStateSnapshot,
-  prevDevices: DevicePresence[],
+export function onGameStateChange(
+  prev: EyeState,
   settings: UserSettings,
+  inGame: boolean,
+  gameName: string | null,
   nowMs: number,
-): TransitionResult {
-  let state = prevState;
-  let devices = prevDevices.map((d) => ({ ...d }));
-  let changed = false;
-  let breakTriggered = false;
-  let breakRecord: Omit<BreakRecord, 'id'> | undefined;
+): EngineResult {
+  const nextName = inGame ? gameName || '全屏游戏' : null;
+  if (prev.inGame === inGame && prev.gameName === nextName) {
+    return { state: prev, effects: {}, changed: false };
+  }
 
-  // 1. 检查租约超时设备（如 PC 断电/强杀进程）
-  for (const d of devices) {
-    if (d.isActive && d.leaseExpiresAtMs > 0 && nowMs >= d.leaseExpiresAtMs) {
-      const idleRes = applyDeviceIdle(state, devices, settings, {
-        deviceId: d.deviceId,
-        lastInputAtMs: d.lastInputAtMs,
-        nowMs,
-      });
-      state = idleRes.state;
-      devices = idleRes.devices;
-      if (idleRes.changed) changed = true;
+  const next: EyeState = {
+    ...prev,
+    inGame,
+    gameName: nextName,
+    updatedAtMs: nowMs,
+  };
+
+  if (inGame) {
+    if (prev.phase === 'BREAK_DUE') {
+      next.breakDeferredByGame = true;
+    }
+    return { state: next, effects: {}, changed: true };
+  }
+
+  // 刚结束一局游戏！若有暂缓的休息提醒，立即触发！
+  if (prev.breakDeferredByGame || prev.phase === 'BREAK_DUE') {
+    next.breakDeferredByGame = false;
+    next.afterGame = true;
+    if (settings.autoStartRest) {
+      const durMs = getBreakDurationMs(next.currentBreakType, settings);
+      next.phase = 'RESTING';
+      next.restEndsAtMs = nowMs + durMs;
+      next.nextBreakAtMs = null;
+      next.activeSegmentStartMs = null;
+      return { state: next, effects: { restStarted: true, afterGame: true }, changed: true };
+    }
+    next.phase = 'BREAK_DUE';
+    return { state: next, effects: { breakDue: true, afterGame: true }, changed: true };
+  }
+
+  next.breakDeferredByGame = false;
+  return { state: next, effects: {}, changed: true };
+}
+
+/**
+ * 用户/对端动作：立即远眺 / 完成休息 / 推迟 / 跳过 / 暂停 / 恢复 / 重置
+ */
+export function applyBreakAction(
+  prev: EyeState,
+  settings: UserSettings,
+  action: BreakActionType,
+  localActive: boolean,
+  nowMs: number,
+  snoozeSec?: number,
+): EngineResult {
+  const workMs = settings.workDurationSec * 1000;
+  const next: EyeState = {
+    ...prev,
+    breakDeferredByGame: false,
+    updatedAtMs: nowMs,
+  };
+
+  switch (action) {
+    case 'start_rest': {
+      const breakType =
+        prev.phase === 'BREAK_DUE'
+          ? prev.currentBreakType
+          : getNextBreakType(prev.cycleCount, settings);
+      const durMs = getBreakDurationMs(breakType, settings);
+      next.phase = 'RESTING';
+      next.currentBreakType = breakType;
+      next.restEndsAtMs = nowMs + durMs;
+      next.nextBreakAtMs = null;
+      next.snoozeUntilMs = null;
+      next.activeSegmentStartMs = null;
+      next.preBreakWarned = false;
+      return { state: next, effects: { restStarted: true }, changed: true };
+    }
+
+    case 'complete_rest': {
+      const nextCycle = prev.currentBreakType === 'long' ? 0 : prev.cycleCount + 1;
+      next.cycleCount = nextCycle;
+      next.currentBreakType = getNextBreakType(nextCycle, settings);
+      next.accumulatedActiveMs = 0;
+      next.restEndsAtMs = null;
+      next.snoozeUntilMs = null;
+      next.preBreakWarned = false;
+      next.afterGame = false;
+      next.handoffNotice = null;
+      if (localActive) {
+        next.phase = 'ACTIVE';
+        next.activeSegmentStartMs = nowMs;
+        next.nextBreakAtMs = nowMs + workMs;
+      } else {
+        next.phase = 'IDLE';
+        next.activeSegmentStartMs = null;
+        next.nextBreakAtMs = null;
+        next.lastActiveAtMs = nowMs;
+      }
+      return { state: next, effects: { restCompleted: true }, changed: true };
+    }
+
+    case 'snooze': {
+      const sec = Math.max(30, Math.min(1800, snoozeSec ?? 300));
+      next.phase = 'SNOOZED';
+      next.snoozeUntilMs = nowMs + sec * 1000;
+      next.nextBreakAtMs = next.snoozeUntilMs;
+      next.restEndsAtMs = null;
+      next.preBreakWarned = false;
+      next.afterGame = false;
+      return { state: next, effects: {}, changed: true };
+    }
+
+    case 'skip':
+    case 'reset': {
+      next.accumulatedActiveMs = 0;
+      if (action === 'reset') next.cycleCount = 0;
+      next.currentBreakType = getNextBreakType(next.cycleCount, settings);
+      next.restEndsAtMs = null;
+      next.snoozeUntilMs = null;
+      next.preBreakWarned = false;
+      next.afterGame = false;
+      next.handoffNotice = null;
+      if (localActive) {
+        next.phase = 'ACTIVE';
+        next.activeSegmentStartMs = nowMs;
+        next.nextBreakAtMs = nowMs + workMs;
+      } else {
+        next.phase = 'IDLE';
+        next.activeSegmentStartMs = null;
+        next.nextBreakAtMs = null;
+      }
+      return { state: next, effects: {}, changed: true };
+    }
+
+    case 'pause': {
+      if (prev.phase === 'ACTIVE' && prev.activeSegmentStartMs !== null) {
+        next.accumulatedActiveMs =
+          prev.accumulatedActiveMs + Math.max(0, nowMs - prev.activeSegmentStartMs);
+      }
+      next.phase = 'PAUSED';
+      next.activeSegmentStartMs = null;
+      next.nextBreakAtMs = null;
+      next.restEndsAtMs = null;
+      next.snoozeUntilMs = null;
+      next.preBreakWarned = false;
+      return { state: next, effects: {}, changed: true };
+    }
+
+    case 'resume': {
+      if (localActive) {
+        next.phase = 'ACTIVE';
+        next.activeSegmentStartMs = nowMs;
+        const remainMs = Math.max(5000, workMs - prev.accumulatedActiveMs);
+        next.nextBreakAtMs = nowMs + remainMs;
+      } else {
+        next.phase = 'IDLE';
+        next.activeSegmentStartMs = null;
+        next.nextBreakAtMs = null;
+      }
+      return { state: next, effects: {}, changed: true };
+    }
+  }
+}
+
+/**
+ * 1 秒滴答推进：
+ * - 提前 15 秒轻预告（preBreakWarning）
+ * - 到点若在游戏中静默暂缓；若开启零点击模式则自动进入 20 秒远眺倒计时！
+ * - 远眺结束自动完成并播放轻音/震动！
+ */
+export function tickEyeState(
+  prev: EyeState,
+  settings: UserSettings,
+  localActive: boolean,
+  nowMs: number,
+): EngineResult {
+  let state = prev;
+  const effects: EngineEffects = {};
+  let changed = false;
+
+  // 清理超过 90 秒未活跃的过期对端显示
+  if (state.peer && !isPeerFreshlyActive(state.peer, nowMs) && nowMs - state.peer.lastSeenMs > 180_000) {
+    state = { ...state, peer: null, handoffNotice: null };
+    changed = true;
+  }
+
+  // 1. 提前 N 秒轻预告（不在游戏中、不在免打扰时段）
+  if (
+    state.phase === 'ACTIVE' &&
+    state.nextBreakAtMs !== null &&
+    settings.preBreakWarnSec > 0 &&
+    !state.preBreakWarned &&
+    !state.inGame &&
+    !isWithinDndWindow(settings, nowMs)
+  ) {
+    const remainMs = state.nextBreakAtMs - nowMs;
+    if (remainMs > 0 && remainMs <= settings.preBreakWarnSec * 1000) {
+      state = { ...state, preBreakWarned: true, updatedAtMs: nowMs };
+      effects.preBreakWarning = true;
+      changed = true;
     }
   }
 
-  // 2. 处于 ACTIVE 且到达休息时间 -> BREAK_DUE（免打扰期间自动顺延）
-  if (state.phase === 'ACTIVE' && state.nextBreakAtMs !== null && nowMs >= state.nextBreakAtMs) {
+  // 2. ACTIVE 或 SNOOZED 到达休息时间
+  const hitWorkLimit =
+    state.phase === 'ACTIVE' && state.nextBreakAtMs !== null && nowMs >= state.nextBreakAtMs;
+  const hitSnoozeLimit =
+    state.phase === 'SNOOZED' && state.snoozeUntilMs !== null && nowMs >= state.snoozeUntilMs;
+
+  if (hitWorkLimit || hitSnoozeLimit) {
     if (isWithinDndWindow(settings, nowMs)) {
       state = {
         ...state,
+        phase: 'ACTIVE',
         accumulatedActiveMs: 0,
         activeSegmentStartMs: nowMs,
         nextBreakAtMs: nowMs + settings.workDurationSec * 1000,
-        version: state.version + 1,
+        snoozeUntilMs: null,
+        preBreakWarned: false,
         updatedAtMs: nowMs,
       };
       changed = true;
-    } else {
-      const effectiveMs = computeEffectiveActiveMs(state, nowMs);
-      const deferNow = state.inGame;
+    } else if (state.inGame) {
+      // 正在打游戏：绝不弹窗，静默暂缓到本局结束
       state = {
         ...state,
         phase: 'BREAK_DUE',
-        accumulatedActiveMs: effectiveMs,
+        accumulatedActiveMs: computeEffectiveActiveMs(state, nowMs),
         activeSegmentStartMs: null,
+        snoozeUntilMs: null,
         currentBreakType: getNextBreakType(state.cycleCount, settings),
-        breakDeferredByGame: deferNow,
-        version: state.version + 1,
+        breakDeferredByGame: true,
         updatedAtMs: nowMs,
       };
       changed = true;
-      breakTriggered = !deferNow;
+    } else if (settings.autoStartRest) {
+      // 零点击黄金闭环：到点直接自动进入 20 秒远眺倒计时！
+      const breakType = getNextBreakType(state.cycleCount, settings);
+      const durMs = getBreakDurationMs(breakType, settings);
+      state = {
+        ...state,
+        phase: 'RESTING',
+        accumulatedActiveMs: computeEffectiveActiveMs(state, nowMs),
+        activeSegmentStartMs: null,
+        nextBreakAtMs: null,
+        snoozeUntilMs: null,
+        currentBreakType: breakType,
+        restEndsAtMs: nowMs + durMs,
+        preBreakWarned: false,
+        afterGame: false,
+        updatedAtMs: nowMs,
+      };
+      effects.restStarted = true;
+      changed = true;
+    } else {
+      // 手动确认模式：弹出提醒卡片等用户点击「开始远眺」
+      state = {
+        ...state,
+        phase: 'BREAK_DUE',
+        accumulatedActiveMs: computeEffectiveActiveMs(state, nowMs),
+        activeSegmentStartMs: null,
+        snoozeUntilMs: null,
+        currentBreakType: getNextBreakType(state.cycleCount, settings),
+        preBreakWarned: false,
+        afterGame: false,
+        updatedAtMs: nowMs,
+      };
+      effects.breakDue = true;
+      changed = true;
     }
   }
 
-  // 3. 处于 SNOOZED 且推迟到期 -> BREAK_DUE
-  if (state.phase === 'SNOOZED' && state.snoozeUntilMs !== null && nowMs >= state.snoozeUntilMs) {
-    const deferNow = state.inGame;
-    state = {
-      ...state,
-      phase: 'BREAK_DUE',
-      snoozeUntilMs: null,
-      breakDeferredByGame: deferNow,
-      version: state.version + 1,
-      updatedAtMs: nowMs,
-    };
-    changed = true;
-    breakTriggered = !deferNow;
-  }
-
-  // 4. 处于 RESTING 且休息倒计时完成 -> 自动进入下一轮
+  // 3. 远眺倒计时结束 -> 自动结束休息，开始新一轮！
   if (state.phase === 'RESTING' && state.restEndsAtMs !== null && nowMs >= state.restEndsAtMs) {
-    const completed = applyBreakAction(state, devices, settings, {
-      deviceId: state.primaryDeviceId ?? 'system',
-      action: 'complete_rest',
-      nowMs,
-    });
-    state = completed.state;
-    devices = completed.devices;
-    breakRecord = completed.breakRecord;
+    const done = applyBreakAction(state, settings, 'complete_rest', localActive, nowMs);
+    state = done.state;
+    effects.restCompleted = true;
     changed = true;
   }
 
-  // 5. 处于 BREAK_DUE 但所有设备都已经自然空闲超过自然休息阈值 -> 视为自然休息完成
-  if (
-    state.phase === 'BREAK_DUE' &&
-    state.activeDeviceIds.length === 0 &&
-    state.lastActiveAtMs !== null &&
-    nowMs - state.lastActiveAtMs >= settings.autoResetIdleSec * 1000
-  ) {
-    breakRecord = {
-      deviceId: null,
-      breakType: 'auto_rest',
-      scheduledAtMs: state.nextBreakAtMs ?? state.lastActiveAtMs,
-      completedAtMs: nowMs,
-      durationSec: Math.round((nowMs - state.lastActiveAtMs) / 1000),
-      status: 'auto_rested',
-    };
-    state = {
-      ...state,
-      phase: 'IDLE',
-      accumulatedActiveMs: 0,
-      activeSegmentStartMs: null,
-      nextBreakAtMs: null,
-      cycleCount: state.cycleCount + 1,
-      currentBreakType: getNextBreakType(state.cycleCount + 1, settings),
-      version: state.version + 1,
-      updatedAtMs: nowMs,
-    };
-    changed = true;
-  }
-
-  return { state, devices, breakTriggered, breakRecord, changed };
+  return { state, effects, changed };
 }

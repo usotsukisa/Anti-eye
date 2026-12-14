@@ -1,5 +1,6 @@
 package com.antieye.app
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,238 +14,429 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.net.URI
-import java.net.URLEncoder
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.util.Calendar
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Anti-Eye Android 原生独立后台守护服务（v1.4 稳定驻留 + 精准通知倒计时版）：
- * 1. 作为手机端唯一的亮屏/息屏状态真值来源（监听 ACTION_USER_PRESENT / ACTION_SCREEN_OFF），
- *    切去刷微信/B站/抖音或划掉 App 卡片绝不会误报空闲归零
- * 2. 通知栏支持 Android 系统原生 Chronometer 实时秒级倒计时 + 15s 精准正文刷新，杜绝时间停滞不准
- * 3. 离线计数与在线快照持久落盘，就算极端情况下进程被系统回收重启也能无缝续接不归零
- * 4. 局域网网络感知省电：离家非 Wi-Fi 自动停掉无效重连切入离线护眼，回家连 Wi-Fi 秒连并补传全部数据
+ * Anti-Eye v2.0 纯净版 Android 原生护眼守护引擎：
+ * 1. 单一可信状态机：息屏/切后台/划掉卡片后继续精准守护，状态持久化到 SharedPreferences；
+ * 2. 0 点击闭环：默认 T-15s 轻预告 -> 到点自动进入 20s 远眺 -> 结束双震动提醒；
+ * 3. 常驻通知栏实时倒计时（Chronometer）+ 快捷按钮（「立即远眺」「暂停/恢复」）；
+ * 4. 零配置局域网 UDP 广播接力（Port 3848）：仅在 Wi-Fi 下自动与 Windows PC 无感接力，出门 4G/5G 零耗电静默运行。
  */
 class EyeGuardService : Service() {
 
     companion object {
-        const val PREFS_NAME = "anti_eye_native_prefs"
-        const val KEY_SERVER_URL = "server_url"
-        const val KEY_SYNC_KEY = "sync_key"
+        const val PREFS_NAME = "anti_eye_v2_guard"
+        const val KEY_ENABLED = "guard_enabled"
         const val KEY_DEVICE_ID = "device_id"
-        const val KEY_DEVICE_NAME = "device_name"
-        const val KEY_ENABLED = "monitoring_enabled"
+        const val KEY_SETTINGS_JSON = "settings_json"
+        const val KEY_STATE_JSON = "state_json"
 
-        const val KEY_WORK_SEC = "rule_work_sec"
-        const val KEY_SHORT_BREAK_SEC = "rule_short_break_sec"
-        const val KEY_AUTO_RESET_SEC = "rule_auto_reset_sec"
-        const val KEY_DND_ENABLED = "rule_dnd_enabled"
-        const val KEY_DND_START = "rule_dnd_start"
-        const val KEY_DND_END = "rule_dnd_end"
+        const val UDP_PORT = 3848
 
-        // 持久化离线状态，防止服务被系统意外重启后计数归零
-        const val KEY_OFF_ACCUM_MS = "off_accum_ms"
-        const val KEY_OFF_SEG_START_MS = "off_seg_start_ms"
-        const val KEY_OFF_LAST_IDLE_MS = "off_last_idle_ms"
-        const val KEY_OFF_SNOOZE_UNTIL_MS = "off_snooze_until_ms"
-        const val KEY_OFF_SAVED_AT_MS = "off_saved_at_ms"
+        const val CHANNEL_GUARD = "anti_eye_guard_v2"
+        const val CHANNEL_PRE_WARN = "anti_eye_pre_warn_v2"
+        const val CHANNEL_BREAK = "anti_eye_break_v2"
 
-        const val CHANNEL_GUARD = "anti_eye_guard_channel"
-        const val CHANNEL_BREAK = "anti_eye_break_channel"
-        const val NOTIF_GUARD_ID = 3847
-        const val NOTIF_BREAK_ID = 3848
+        const val NOTIF_GUARD_ID = 2001
+        const val NOTIF_PRE_WARN_ID = 2002
+        const val NOTIF_BREAK_ID = 2003
 
         const val ACTION_START = "com.antieye.app.ACTION_START"
-        const val ACTION_RECONFIGURE = "com.antieye.app.ACTION_RECONFIGURE"
-        const val ACTION_BREAK_REST = "com.antieye.app.ACTION_BREAK_REST"
-        const val ACTION_BREAK_SNOOZE = "com.antieye.app.ACTION_BREAK_SNOOZE"
-        const val ACTION_BREAK_SKIP = "com.antieye.app.ACTION_BREAK_SKIP"
-        const val ACTION_UI_BREAK_ACTION = "com.antieye.app.ACTION_UI_BREAK_ACTION"
+        const val ACTION_UI_ACTION = "com.antieye.app.ACTION_UI_ACTION"
+        const val ACTION_UI_SETTINGS = "com.antieye.app.ACTION_UI_SETTINGS"
+        const val ACTION_NOTIF_START_REST = "com.antieye.app.ACTION_NOTIF_START_REST"
+        const val ACTION_NOTIF_COMPLETE_REST = "com.antieye.app.ACTION_NOTIF_COMPLETE_REST"
+        const val ACTION_NOTIF_TOGGLE_PAUSE = "com.antieye.app.ACTION_NOTIF_TOGGLE_PAUSE"
+        const val ACTION_NOTIF_SNOOZE = "com.antieye.app.ACTION_NOTIF_SNOOZE"
+
+        const val ACTION_STATE_UPDATE = "com.antieye.app.ACTION_STATE_UPDATE"
         const val EXTRA_ACTION_NAME = "action_name"
         const val EXTRA_SNOOZE_SEC = "snooze_sec"
-        const val ACTION_SCREEN_STATE = "com.antieye.app.SCREEN_STATE"
-        const val EXTRA_IS_ACTIVE = "isActive"
-        const val EXTRA_TIMESTAMP = "timestampMs"
+        const val EXTRA_SETTINGS_PATCH = "settings_patch"
+        const val EXTRA_SNAPSHOT_JSON = "snapshot_json"
 
         @Volatile
-        private var activeInstance: EyeGuardService? = null
+        private var runningInstance: EyeGuardService? = null
 
-        fun getNativeStateJson(context: Context): JSONObject {
-            val svc = activeInstance
-            if (svc != null) {
-                return svc.buildCurrentStateJson()
-            }
+        fun getSnapshotJson(context: Context): JSONObject {
+            runningInstance?.let { return it.buildSnapshotJson() }
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val settings = parseSettings(prefs.getString(KEY_SETTINGS_JSON, null))
+            val state = parseState(prefs.getString(KEY_STATE_JSON, null), settings)
             return JSONObject().apply {
-                put("isConnected", false)
-                put("isScreenActive", true)
-                put("workDurationSec", prefs.getInt(KEY_WORK_SEC, 1200))
-                put("shortBreakSec", prefs.getInt(KEY_SHORT_BREAK_SEC, 20))
-                put("accumulatedMs", prefs.getLong(KEY_OFF_ACCUM_MS, 0L))
-                put("segmentStartMs", prefs.getLong(KEY_OFF_SEG_START_MS, 0L))
-                put("snoozeUntilMs", prefs.getLong(KEY_OFF_SNOOZE_UNTIL_MS, 0L))
-                put("breakDue", false)
-                put("phase", "IDLE")
-                put("nextBreakAtMs", 0L)
-                put("restEndsAtMs", 0L)
-                put("clockOffsetMs", 0L)
+                put("state", state.toJson(settings, System.currentTimeMillis()))
+                put("settings", settings.toJson())
+            }
+        }
+
+        private fun defaultSettings(): SettingsData = SettingsData()
+
+        private fun parseSettings(raw: String?): SettingsData {
+            val s = defaultSettings()
+            if (raw.isNullOrBlank()) return s
+            return try {
+                val j = JSONObject(raw)
+                s.copy(
+                    workDurationSec = j.optInt("workDurationSec", s.workDurationSec).coerceIn(30, 7200),
+                    shortBreakSec = j.optInt("shortBreakSec", s.shortBreakSec).coerceIn(5, 600),
+                    longBreakSec = j.optInt("longBreakSec", s.longBreakSec).coerceIn(30, 1800),
+                    cyclesPerLongBreak = j.optInt("cyclesPerLongBreak", s.cyclesPerLongBreak).coerceIn(1, 10),
+                    autoResetIdleSec = j.optInt("autoResetIdleSec", s.autoResetIdleSec).coerceIn(5, 600),
+                    idleDetectSec = j.optInt("idleDetectSec", s.idleDetectSec).coerceIn(15, 600),
+                    autoStartRest = j.optBoolean("autoStartRest", s.autoStartRest),
+                    preBreakWarnSec = j.optInt("preBreakWarnSec", s.preBreakWarnSec).coerceIn(0, 120),
+                    reminderMode = if (j.optString("reminderMode") == "strict") "strict" else "gentle",
+                    soundEnabled = j.optBoolean("soundEnabled", s.soundEnabled),
+                    dndEnabled = j.optBoolean("dndEnabled", s.dndEnabled),
+                    dndStart = j.optString("dndStart", s.dndStart),
+                    dndEnd = j.optString("dndEnd", s.dndEnd),
+                    updatedAtMs = j.optLong("updatedAtMs", s.updatedAtMs),
+                )
+            } catch (_: Exception) {
+                s
+            }
+        }
+
+        private fun parseState(raw: String?, settings: SettingsData): StateData {
+            val st = StateData()
+            if (raw.isNullOrBlank()) return st
+            return try {
+                val j = JSONObject(raw)
+                val now = System.currentTimeMillis()
+                val rawPhase = j.optString("phase", "IDLE")
+                val acc = j.optLong("accumulatedActiveMs", 0L).coerceAtLeast(0L)
+                val segStart = if (j.isNull("activeSegmentStartMs")) null else j.optLong("activeSegmentStartMs", 0L).takeIf { it > 0L }
+                val lastAct = if (j.isNull("lastActiveAtMs")) null else j.optLong("lastActiveAtMs", 0L).takeIf { it > 0L }
+                val restEnd = if (j.isNull("restEndsAtMs")) null else j.optLong("restEndsAtMs", 0L).takeIf { it > 0L }
+                val snoozeEnd = if (j.isNull("snoozeUntilMs")) null else j.optLong("snoozeUntilMs", 0L).takeIf { it > 0L }
+                val cycle = j.optInt("cycleCount", 0).coerceAtLeast(0)
+                val breakType = if (j.optString("currentBreakType") == "long") "long" else "short"
+
+                // 若距上次保存已经自然息屏超时，则自动清零
+                val effectiveLast = lastAct ?: segStart ?: j.optLong("updatedAtMs", now)
+                if (rawPhase != "PAUSED" && (now - effectiveLast) >= settings.autoResetIdleSec * 1000L) {
+                    StateData(phase = "IDLE", lastActiveAtMs = effectiveLast, updatedAtMs = now)
+                } else {
+                    StateData(
+                        phase = rawPhase,
+                        accumulatedActiveMs = acc,
+                        activeSegmentStartMs = segStart,
+                        lastActiveAtMs = lastAct,
+                        restEndsAtMs = restEnd,
+                        snoozeUntilMs = snoozeEnd,
+                        currentBreakType = breakType,
+                        cycleCount = cycle,
+                        preBreakWarned = j.optBoolean("preBreakWarned", false),
+                        updatedAtMs = j.optLong("updatedAtMs", now),
+                    )
+                }
+            } catch (_: Exception) {
+                st
             }
         }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val httpClient = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
+    data class SettingsData(
+        val workDurationSec: Int = 1200,
+        val shortBreakSec: Int = 20,
+        val longBreakSec: Int = 300,
+        val cyclesPerLongBreak: Int = 3,
+        val autoResetIdleSec: Int = 20,
+        val idleDetectSec: Int = 45,
+        val autoStartRest: Boolean = true,
+        val preBreakWarnSec: Int = 15,
+        val reminderMode: String = "gentle",
+        val soundEnabled: Boolean = true,
+        val dndEnabled: Boolean = false,
+        val dndStart: String = "23:00",
+        val dndEnd: String = "07:30",
+        val updatedAtMs: Long = 0L,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("workDurationSec", workDurationSec)
+            put("shortBreakSec", shortBreakSec)
+            put("longBreakSec", longBreakSec)
+            put("cyclesPerLongBreak", cyclesPerLongBreak)
+            put("autoResetIdleSec", autoResetIdleSec)
+            put("idleDetectSec", idleDetectSec)
+            put("autoStartRest", autoStartRest)
+            put("preBreakWarnSec", preBreakWarnSec)
+            put("reminderMode", reminderMode)
+            put("soundEnabled", soundEnabled)
+            put("dndEnabled", dndEnabled)
+            put("dndStart", dndStart)
+            put("dndEnd", dndEnd)
+            put("gameModeAutoDetect", true)
+            put("gameResumeDelaySec", 8)
+            put("gameProcesses", JSONArray())
+            put("updatedAtMs", updatedAtMs)
+        }
 
-    private lateinit var offlineStore: OfflineStore
-    private var connectivityManager: ConnectivityManager? = null
+        fun applyPatch(patch: JSONObject, now: Long): SettingsData {
+            return copy(
+                workDurationSec = if (patch.has("workDurationSec")) patch.optInt("workDurationSec", workDurationSec).coerceIn(30, 7200) else workDurationSec,
+                shortBreakSec = if (patch.has("shortBreakSec")) patch.optInt("shortBreakSec", shortBreakSec).coerceIn(5, 600) else shortBreakSec,
+                longBreakSec = if (patch.has("longBreakSec")) patch.optInt("longBreakSec", longBreakSec).coerceIn(30, 1800) else longBreakSec,
+                cyclesPerLongBreak = if (patch.has("cyclesPerLongBreak")) patch.optInt("cyclesPerLongBreak", cyclesPerLongBreak).coerceIn(1, 10) else cyclesPerLongBreak,
+                autoResetIdleSec = if (patch.has("autoResetIdleSec")) patch.optInt("autoResetIdleSec", autoResetIdleSec).coerceIn(5, 600) else autoResetIdleSec,
+                idleDetectSec = if (patch.has("idleDetectSec")) patch.optInt("idleDetectSec", idleDetectSec).coerceIn(15, 600) else idleDetectSec,
+                autoStartRest = if (patch.has("autoStartRest")) patch.optBoolean("autoStartRest", autoStartRest) else autoStartRest,
+                preBreakWarnSec = if (patch.has("preBreakWarnSec")) patch.optInt("preBreakWarnSec", preBreakWarnSec).coerceIn(0, 120) else preBreakWarnSec,
+                reminderMode = if (patch.has("reminderMode")) (if (patch.optString("reminderMode") == "strict") "strict" else "gentle") else reminderMode,
+                soundEnabled = if (patch.has("soundEnabled")) patch.optBoolean("soundEnabled", soundEnabled) else soundEnabled,
+                dndEnabled = if (patch.has("dndEnabled")) patch.optBoolean("dndEnabled", dndEnabled) else dndEnabled,
+                dndStart = if (patch.has("dndStart")) patch.optString("dndStart", dndStart) else dndStart,
+                dndEnd = if (patch.has("dndEnd")) patch.optString("dndEnd", dndEnd) else dndEnd,
+                updatedAtMs = if (patch.has("updatedAtMs")) max(now, patch.optLong("updatedAtMs", now)) else now,
+            )
+        }
+    }
+
+    data class PeerData(
+        val deviceId: String,
+        val deviceName: String,
+        val platform: String,
+        val active: Boolean,
+        val inGame: Boolean,
+        val gameName: String?,
+        val lastSeenMs: Long,
+        val lastActiveMs: Long,
+        val elapsedMs: Long,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("deviceId", deviceId)
+            put("deviceName", deviceName)
+            put("platform", platform)
+            put("active", active)
+            put("inGame", inGame)
+            put("gameName", gameName ?: JSONObject.NULL)
+            put("lastSeenMs", lastSeenMs)
+            put("lastActiveMs", lastActiveMs)
+            put("elapsedMs", elapsedMs)
+        }
+    }
+
+    data class StateData(
+        var phase: String = "IDLE",
+        var accumulatedActiveMs: Long = 0L,
+        var activeSegmentStartMs: Long? = null,
+        var lastActiveAtMs: Long? = null,
+        var restEndsAtMs: Long? = null,
+        var snoozeUntilMs: Long? = null,
+        var currentBreakType: String = "short",
+        var cycleCount: Int = 0,
+        var preBreakWarned: Boolean = false,
+        var peer: PeerData? = null,
+        var handoffNotice: String? = null,
+        var updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        fun effectiveActiveMs(now: Long): Long {
+            val seg = if (phase == "ACTIVE" && activeSegmentStartMs != null) {
+                max(0L, now - activeSegmentStartMs!!)
+            } else {
+                0L
+            }
+            return accumulatedActiveMs + seg
+        }
+
+        fun nextBreakAtMs(settings: SettingsData, now: Long): Long? {
+            if (phase != "ACTIVE") return null
+            val rem = max(0L, settings.workDurationSec * 1000L - effectiveActiveMs(now))
+            return now + rem
+        }
+
+        fun toJson(settings: SettingsData, now: Long): JSONObject = JSONObject().apply {
+            put("phase", phase)
+            put("accumulatedActiveMs", accumulatedActiveMs)
+            put("activeSegmentStartMs", activeSegmentStartMs ?: JSONObject.NULL)
+            put("lastActiveAtMs", lastActiveAtMs ?: JSONObject.NULL)
+            put("nextBreakAtMs", nextBreakAtMs(settings, now) ?: JSONObject.NULL)
+            put("restEndsAtMs", restEndsAtMs ?: JSONObject.NULL)
+            put("snoozeUntilMs", snoozeUntilMs ?: JSONObject.NULL)
+            put("currentBreakType", currentBreakType)
+            put("cycleCount", cycleCount)
+            put("preBreakWarned", preBreakWarned)
+            put("inGame", false)
+            put("gameName", JSONObject.NULL)
+            put("breakDeferredByGame", false)
+            put("afterGame", false)
+            put("peer", peer?.toJson() ?: JSONObject.NULL)
+            put("handoffNotice", handoffNotice ?: JSONObject.NULL)
+            put("updatedAtMs", updatedAtMs)
+        }
+    }
+
+    private val stateLock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private lateinit var deviceId: String
+    private val deviceName: String by lazy { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android 手机" }
+
+    private var settings = SettingsData()
+    private var state = StateData()
+    private var screenInteractive = true
+
+    private var lastNotifUpdateMs = 0L
+    private var lastNotifPhase = ""
+    private var lastBeaconSentMs = 0L
+    private var lastPersistMs = 0L
+
+    // UDP 局域网零配置接力（仅 Wi-Fi 运行）
+    @Volatile
+    private var isOnWifi = false
+    @Volatile
+    private var udpRunning = false
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+    private var udpThread: Thread? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    private var webSocket: WebSocket? = null
-    private var isScreenActive = true
-    private var isConnected = false
-    private var isFlushingOffline = false
-    private var reconnectAttempt = 0
-    private var isDestroyed = false
-
-    private var serverUrl = ""
-    private var syncKey = "my-anti-eye-room"
-    private var deviceId = ""
-    private var deviceName = "Android 手机"
-
-    // 同步规则
-    private var workDurationSec = 1200
-    private var shortBreakSec = 20
-    private var autoResetIdleSec = 20
-    private var dndEnabled = false
-    private var dndStart = "23:00"
-    private var dndEnd = "07:30"
-
-    // 在线状态缓存（用于通知栏精准动态倒计时，不再冻在初始分钟数）
-    private var onlinePhase = "IDLE"
-    private var onlineAccumulatedMs = 0L
-    private var onlineNextBreakAtMs = 0L
-    private var onlineRestEndsAtMs = 0L
-    private var onlineSnoozeUntilMs = 0L
-    private var onlineInGame = false
-    private var onlineDeferredByGame = false
-    private var serverClockOffsetMs = 0L // serverTime - localTime
-
-    // 离线独立护眼计时状态
-    private var offlineSegmentStartMs = 0L
-    private var offlineAccumulatedMs = 0L
-    private var offlineLastIdleMs = 0L
-    private var offlineSnoozeUntilMs = 0L
-    private var offlineBreakDueNotified = false
-
-    private val reconnectRunnable = Runnable { connectWebSocket() }
-
-    private val heartbeatRunnable = object : Runnable {
-        override fun run() {
-            if (!isDestroyed && isScreenActive && isConnected) {
-                sendDeviceActive()
-            }
-            if (!isDestroyed && isScreenActive && isConnected) {
-                handler.postDelayed(this, 30_000L)
-            }
-        }
-    }
-
-    // 在线状态通知栏定时刷新（每 15 秒更新正文文本，配合系统 Chronometer 实现精确到秒的实时显示）
-    private val onlineNotifTickRunnable = object : Runnable {
-        override fun run() {
-            if (isDestroyed || !isConnected || !isScreenActive) return
-            refreshOnlineNotification()
-            handler.postDelayed(this, 15_000L)
-        }
-    }
-
-    // 外出离线独立护眼滴答（仅亮屏且离线时运行，息屏立刻停止，极低耗电）
-    private val offlineTickRunnable = object : Runnable {
-        override fun run() {
-            if (isDestroyed || isConnected || !isScreenActive) return
-            evaluateOfflineEyeStrain()
-            persistOfflineProgress()
-            handler.postDelayed(this, 15_000L)
-        }
-    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
             val now = System.currentTimeMillis()
-            when (action) {
-                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
-                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    if (!pm.isInteractive) return
-                    val wasActive = isScreenActive
-                    isScreenActive = true
-                    broadcastLocalState(true)
-                    if (isConnected) {
-                        if (!wasActive || action == Intent.ACTION_USER_PRESENT) {
-                            sendDeviceActive()
-                        }
-                        handler.removeCallbacks(heartbeatRunnable)
-                        handler.postDelayed(heartbeatRunnable, 30_000L)
-                        handler.removeCallbacks(onlineNotifTickRunnable)
-                        handler.postDelayed(onlineNotifTickRunnable, 15_000L)
-                        refreshOnlineNotification()
-                    } else if (!wasActive) {
-                        onOfflineScreenUnlocked(now)
+            when (intent?.action) {
+                Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    synchronized(stateLock) { onLocalActiveLocked(now) }
+                    updateMulticastLock()
+                    persistAndBroadcast(forceNotif = true)
+                    sendUdpPacketAsync("beacon")
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (isScreenUnlocked()) {
+                        screenInteractive = true
+                        synchronized(stateLock) { onLocalActiveLocked(now) }
+                        updateMulticastLock()
+                        persistAndBroadcast(forceNotif = true)
+                        sendUdpPacketAsync("beacon")
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    isScreenActive = false
-                    handler.removeCallbacks(heartbeatRunnable)
-                    handler.removeCallbacks(onlineNotifTickRunnable)
-                    handler.removeCallbacks(offlineTickRunnable)
-                    broadcastLocalState(false)
-                    if (isConnected) {
-                        sendDeviceIdle(now)
-                    } else {
-                        onOfflineScreenOff(now)
-                    }
+                    screenInteractive = false
+                    synchronized(stateLock) { onLocalIdleLocked(now) }
+                    updateMulticastLock()
+                    persistAndBroadcast(forceNotif = true)
+                    sendUdpPacketAsync("idle")
                 }
             }
+        }
+    }
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            var notifNeeded = false
+            var stateChanged = false
+            var sendBeacon = false
+
+            synchronized(stateLock) {
+                val prevPhase = state.phase
+                val prevWarned = state.preBreakWarned
+                val prevCycle = state.cycleCount
+
+                // 清理超过 45 秒未联系的对端在线态
+                val peer = state.peer
+                if (peer != null && (now - peer.lastSeenMs) > 45_000L && peer.active) {
+                    state.peer = peer.copy(active = false)
+                    stateChanged = true
+                }
+
+                // 若锁屏状态发生偏移，修正本地亮屏标记
+                val unlockedNow = isScreenUnlocked()
+                if (unlockedNow != screenInteractive) {
+                    screenInteractive = unlockedNow
+                    if (unlockedNow) onLocalActiveLocked(now) else onLocalIdleLocked(now)
+                    updateMulticastLock()
+                    notifNeeded = true
+                    stateChanged = true
+                }
+
+                tickLocked(now)
+
+                if (state.phase != prevPhase || state.preBreakWarned != prevWarned || state.cycleCount != prevCycle) {
+                    notifNeeded = true
+                    stateChanged = true
+                }
+
+                // 每 15 秒刷新一次通知文案（Chronometer 自身每秒实时跳动），状态变化时立刻刷新
+                if (notifNeeded || state.phase != lastNotifPhase || (now - lastNotifUpdateMs) >= 15_000L) {
+                    notifNeeded = true
+                }
+
+                // Wi-Fi 亮屏状态下每 10 秒发送一次 UDP 心跳包
+                if (isOnWifi && screenInteractive && (now - lastBeaconSentMs) >= 10_000L) {
+                    sendBeacon = true
+                    lastBeaconSentMs = now
+                }
+            }
+
+            if (notifNeeded) {
+                updateGuardNotification()
+            }
+            if (stateChanged || (now - lastPersistMs) >= 15_000L) {
+                persistState()
+                lastPersistMs = now
+            }
+            if (stateChanged || screenInteractive) {
+                broadcastSnapshotToUi()
+            }
+            if (sendBeacon) {
+                sendUdpPacketAsync("beacon")
+            }
+
+            val nextDelay = if (screenInteractive || state.phase == "RESTING" || state.phase == "SNOOZED") 1000L else 10_000L
+            mainHandler.postDelayed(this, nextDelay)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        activeInstance = this
-        offlineStore = OfflineStore(this)
-        createChannels()
-        loadConfigFromPrefs()
-        restoreOfflineProgress()
+        runningInstance = this
+        createNotificationChannels()
 
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        isScreenActive = pm.isInteractive
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: ("android-" + UUID.randomUUID().toString().take(8)).also {
+            prefs.edit().putString(KEY_DEVICE_ID, it).apply()
+        }
+        prefs.edit().putBoolean(KEY_ENABLED, true).apply()
 
+        synchronized(stateLock) {
+            settings = parseSettings(prefs.getString(KEY_SETTINGS_JSON, null))
+            state = parseState(prefs.getString(KEY_STATE_JSON, null), settings)
+            screenInteractive = isScreenUnlocked()
+            if (screenInteractive && state.phase != "PAUSED" && state.phase != "RESTING" && state.phase != "SNOOZED" && state.phase != "BREAK_DUE") {
+                onLocalActiveLocked(System.currentTimeMillis())
+            }
+        }
+
+        // 注册锁屏/亮屏广播（Android 14+ 必须显式 RECEIVER_EXPORTED 接收系统广播）
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -252,799 +444,930 @@ class EyeGuardService : Service() {
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
 
-        registerNetworkWatcher()
+        startForegroundSafely(buildGuardNotification())
+        registerWifiMonitor()
+
+        mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.post(tickRunnable)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_GUARD_ID,
-            buildGuardNotification("护眼守护运行中", 0L),
-            fgType
-        )
+        startForegroundSafely(buildGuardNotification())
 
+        val now = System.currentTimeMillis()
         when (intent?.action) {
-            ACTION_BREAK_REST -> {
-                handleNotificationAction("complete_rest", null)
-                cancelBreakNotification()
-                return START_STICKY
+            ACTION_NOTIF_START_REST -> {
+                handleAction("start_rest", null, broadcastUdp = true)
             }
-            ACTION_BREAK_SNOOZE -> {
-                handleNotificationAction("snooze", 300)
-                cancelBreakNotification()
-                return START_STICKY
+            ACTION_NOTIF_COMPLETE_REST -> {
+                handleAction("complete_rest", null, broadcastUdp = true)
             }
-            ACTION_BREAK_SKIP -> {
-                handleNotificationAction("skip", null)
-                cancelBreakNotification()
-                return START_STICKY
-            }
-            ACTION_UI_BREAK_ACTION -> {
-                val act = intent.getStringExtra(EXTRA_ACTION_NAME) ?: return START_STICKY
-                val snooze = if (intent.hasExtra(EXTRA_SNOOZE_SEC)) intent.getIntExtra(EXTRA_SNOOZE_SEC, 300) else null
-                handleNotificationAction(act, snooze)
-                return START_STICKY
-            }
-            ACTION_RECONFIGURE -> {
-                val prevUrl = serverUrl
-                val prevKey = syncKey
-                val prevId = deviceId
-                val prevName = deviceName
-                loadConfigFromPrefs()
-                val endpointChanged = prevUrl != serverUrl || prevKey != syncKey || prevId != deviceId || prevName != deviceName
-                // 关键修复：每次打开 App 时若配置没变且已在线，绝不强行断开重连，杜绝闪烁与状态丢失
-                if (endpointChanged || (webSocket == null && !isConnected)) {
-                    reconnectWebSocket()
-                } else if (isConnected) {
-                    refreshOnlineNotification()
-                } else {
-                    updateOfflineNotification()
+            ACTION_NOTIF_TOGGLE_PAUSE -> {
+                val target = synchronized(stateLock) {
+                    if (state.phase == "PAUSED") "resume" else "pause"
                 }
-                return START_STICKY
+                handleAction(target, null, broadcastUdp = true)
             }
-        }
-
-        loadConfigFromPrefs()
-        if (webSocket == null && !isConnected) {
-            connectWebSocket()
+            ACTION_NOTIF_SNOOZE -> {
+                handleAction("snooze", 300, broadcastUdp = true)
+            }
+            ACTION_UI_ACTION -> {
+                val action = intent.getStringExtra(EXTRA_ACTION_NAME)
+                val snooze = if (intent.hasExtra(EXTRA_SNOOZE_SEC)) intent.getIntExtra(EXTRA_SNOOZE_SEC, 300) else null
+                if (!action.isNullOrBlank()) {
+                    handleAction(action, snooze, broadcastUdp = true)
+                }
+            }
+            ACTION_UI_SETTINGS -> {
+                val raw = intent.getStringExtra(EXTRA_SETTINGS_PATCH)
+                if (!raw.isNullOrBlank()) {
+                    try {
+                        val patch = JSONObject(raw)
+                        synchronized(stateLock) {
+                            settings = settings.applyPatch(patch, now)
+                            state.updatedAtMs = now
+                        }
+                        persistSettings()
+                        persistAndBroadcast(forceNotif = true)
+                        sendUdpPacketAsync("settings")
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            else -> {
+                // ACTION_START 或系统重启拉起：保持当前状态，只推送快照
+                broadcastSnapshotToUi()
+            }
         }
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 用户从最近任务划掉 App 卡片时，保存进度并保持后台服务存活不归零
-        persistOfflineProgress()
+        // 用户从多任务划掉卡片时绝不重置计数，保持前台服务继续守护
+        persistState()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        isDestroyed = true
-        if (activeInstance === this) activeInstance = null
-        persistOfflineProgress()
-        if (!isConnected && offlineSegmentStartMs > 0L) {
-            offlineStore.addSegment(deviceId, offlineSegmentStartMs, System.currentTimeMillis())
-            offlineSegmentStartMs = 0L
-        }
-        handler.removeCallbacksAndMessages(null)
+        runningInstance = null
+        mainHandler.removeCallbacksAndMessages(null)
+        unregisterWifiMonitor()
+        stopUdpRelay()
+        releaseMulticastLock()
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
         }
-        unregisterNetworkWatcher()
-        webSocket?.close(1000, "Service stopped")
-        webSocket = null
-        httpClient.dispatcher.executorService.shutdown()
+        persistState()
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    fun buildCurrentStateJson(): JSONObject {
-        return JSONObject().apply {
-            put("isConnected", isConnected)
-            put("isScreenActive", isScreenActive)
-            put("workDurationSec", workDurationSec)
-            put("shortBreakSec", shortBreakSec)
-            put("accumulatedMs", if (isConnected) onlineAccumulatedMs else offlineAccumulatedMs)
-            put("segmentStartMs", offlineSegmentStartMs)
-            put("snoozeUntilMs", if (isConnected) onlineSnoozeUntilMs else offlineSnoozeUntilMs)
-            put("breakDue", if (isConnected) onlinePhase == "BREAK_DUE" else offlineBreakDueNotified)
-            put("phase", if (isConnected) onlinePhase else computeOfflinePhase())
-            put("nextBreakAtMs", if (isConnected) onlineNextBreakAtMs else computeOfflineNextBreakAtMs())
-            put("restEndsAtMs", if (isConnected) onlineRestEndsAtMs else 0L)
-            put("clockOffsetMs", serverClockOffsetMs)
+    // ==================== 核心状态机逻辑 ====================
+
+    private fun onLocalActiveLocked(now: Long) {
+        if (state.phase == "PAUSED" || state.phase == "RESTING" || state.phase == "SNOOZED" || state.phase == "BREAK_DUE") {
+            return
+        }
+
+        // 检查是否自然息屏休息足够久
+        val peerActive = state.peer?.active == true && (now - (state.peer?.lastSeenMs ?: 0L)) < 45_000L
+        val lastAct = state.lastActiveAtMs
+        if (!peerActive && lastAct != null && (now - lastAct) >= settings.autoResetIdleSec * 1000L) {
+            state.accumulatedActiveMs = 0L
+            state.cycleCount = 0
+            state.preBreakWarned = false
+            state.handoffNotice = null
+        }
+
+        if (state.phase == "IDLE") {
+            state.phase = "ACTIVE"
+            state.activeSegmentStartMs = now
+        } else if (state.phase == "ACTIVE" && state.activeSegmentStartMs == null) {
+            state.activeSegmentStartMs = now
+        }
+        state.lastActiveAtMs = now
+        state.updatedAtMs = now
+    }
+
+    private fun onLocalIdleLocked(now: Long) {
+        if (state.phase == "ACTIVE") {
+            if (state.activeSegmentStartMs != null) {
+                state.accumulatedActiveMs += max(0L, now - state.activeSegmentStartMs!!)
+                state.activeSegmentStartMs = null
+            }
+            state.phase = "IDLE"
+            state.lastActiveAtMs = now
+            state.updatedAtMs = now
         }
     }
 
-    private fun computeOfflinePhase(): String {
-        val now = System.currentTimeMillis()
-        if (offlineBreakDueNotified) return "BREAK_DUE"
-        if (offlineSnoozeUntilMs > now) return "SNOOZED"
-        return if (isScreenActive) "ACTIVE" else "IDLE"
-    }
+    private fun tickLocked(now: Long) {
+        val workMs = settings.workDurationSec * 1000L
 
-    private fun computeOfflineNextBreakAtMs(): Long {
-        val now = System.currentTimeMillis()
-        if (offlineSnoozeUntilMs > now) return offlineSnoozeUntilMs
-        if (!isScreenActive || offlineSegmentStartMs <= 0L) return 0L
-        val elapsed = offlineAccumulatedMs + (now - offlineSegmentStartMs).coerceAtLeast(0L)
-        val remain = (workDurationSec * 1000L - elapsed).coerceAtLeast(0L)
-        return now + remain
-    }
-
-    private fun persistOfflineProgress() {
-        val now = System.currentTimeMillis()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putLong(KEY_OFF_ACCUM_MS, offlineAccumulatedMs)
-            .putLong(KEY_OFF_SEG_START_MS, offlineSegmentStartMs)
-            .putLong(KEY_OFF_LAST_IDLE_MS, offlineLastIdleMs)
-            .putLong(KEY_OFF_SNOOZE_UNTIL_MS, offlineSnoozeUntilMs)
-            .putLong(KEY_OFF_SAVED_AT_MS, now)
-            .apply()
-    }
-
-    private fun restoreOfflineProgress() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedAt = prefs.getLong(KEY_OFF_SAVED_AT_MS, 0L)
-        if (savedAt <= 0L) return
-        val now = System.currentTimeMillis()
-        // 超过 6 小时的陈旧缓存直接忽略
-        if (now - savedAt > 6 * 3600_000L) return
-
-        val savedAccum = prefs.getLong(KEY_OFF_ACCUM_MS, 0L)
-        val savedStart = prefs.getLong(KEY_OFF_SEG_START_MS, 0L)
-        val savedIdle = prefs.getLong(KEY_OFF_LAST_IDLE_MS, 0L)
-        val savedSnooze = prefs.getLong(KEY_OFF_SNOOZE_UNTIL_MS, 0L)
-
-        offlineAccumulatedMs = savedAccum
-        offlineSegmentStartMs = savedStart
-        offlineLastIdleMs = savedIdle
-        offlineSnoozeUntilMs = if (savedSnooze > now) savedSnooze else 0L
-    }
-
-    private fun loadConfigFromPrefs() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        serverUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
-        syncKey = prefs.getString(KEY_SYNC_KEY, "my-anti-eye-room") ?: "my-anti-eye-room"
-        deviceId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
-        if (deviceId.isEmpty()) {
-            deviceId = "android_${UUID.randomUUID().toString().take(8)}"
-            prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
+        // 1. 远眺倒计时结束 -> 自动完成 + 双震动提醒
+        if (state.phase == "RESTING") {
+            val ends = state.restEndsAtMs ?: now
+            if (now >= ends) {
+                state.cycleCount += 1
+                state.accumulatedActiveMs = 0L
+                state.restEndsAtMs = null
+                state.preBreakWarned = false
+                state.handoffNotice = null
+                if (screenInteractive) {
+                    state.phase = "ACTIVE"
+                    state.activeSegmentStartMs = now
+                    state.lastActiveAtMs = now
+                } else {
+                    state.phase = "IDLE"
+                    state.activeSegmentStartMs = null
+                }
+                state.updatedAtMs = now
+                cancelPreWarnAndBreakNotifs()
+                vibrateRestComplete()
+            }
+            return
         }
-        deviceName = prefs.getString(KEY_DEVICE_NAME, Build.MODEL ?: "Android 手机") ?: "Android 手机"
 
-        workDurationSec = prefs.getInt(KEY_WORK_SEC, 1200).coerceIn(60, 7200)
-        shortBreakSec = prefs.getInt(KEY_SHORT_BREAK_SEC, 20).coerceIn(5, 600)
-        autoResetIdleSec = prefs.getInt(KEY_AUTO_RESET_SEC, 20).coerceIn(10, 600)
-        dndEnabled = prefs.getBoolean(KEY_DND_ENABLED, false)
-        dndStart = prefs.getString(KEY_DND_START, "23:00") ?: "23:00"
-        dndEnd = prefs.getString(KEY_DND_END, "07:30") ?: "07:30"
+        // 2. 推迟到期 -> 进入远眺或提醒
+        if (state.phase == "SNOOZED") {
+            val until = state.snoozeUntilMs ?: now
+            if (now >= until) {
+                state.snoozeUntilMs = null
+                triggerBreakLocked(now)
+            }
+            return
+        }
+
+        // 3. 活跃用眼中：检查 T-15s 预告与到点自动进入远眺
+        if (state.phase == "ACTIVE") {
+            val eff = state.effectiveActiveMs(now)
+            val remainingMs = workMs - eff
+
+            if (remainingMs <= 0L) {
+                if (isInDnd(now)) {
+                    state.accumulatedActiveMs = 0L
+                    state.activeSegmentStartMs = now
+                    state.preBreakWarned = false
+                    state.updatedAtMs = now
+                } else {
+                    triggerBreakLocked(now)
+                }
+                return
+            }
+
+            if (settings.preBreakWarnSec > 0 && !state.preBreakWarned && !isInDnd(now)) {
+                if (remainingMs <= settings.preBreakWarnSec * 1000L) {
+                    state.preBreakWarned = true
+                    state.updatedAtMs = now
+                    firePreWarnNotification(max(1, ((remainingMs + 999L) / 1000L).toInt()))
+                }
+            }
+        }
     }
 
-    private fun saveRulesToPrefs(settingsObj: JSONObject) {
-        workDurationSec = settingsObj.optInt("workDurationSec", workDurationSec).coerceIn(60, 7200)
-        shortBreakSec = settingsObj.optInt("shortBreakSec", shortBreakSec).coerceIn(5, 600)
-        autoResetIdleSec = settingsObj.optInt("autoResetIdleSec", autoResetIdleSec).coerceIn(10, 600)
-        dndEnabled = settingsObj.optBoolean("dndEnabled", dndEnabled)
-        dndStart = settingsObj.optString("dndStart", dndStart)
-        dndEnd = settingsObj.optString("dndEnd", dndEnd)
+    private fun triggerBreakLocked(now: Long) {
+        val isLong = (state.cycleCount + 1) % max(1, settings.cyclesPerLongBreak) == 0
+        state.currentBreakType = if (isLong) "long" else "short"
+        state.accumulatedActiveMs = 0L
+        state.activeSegmentStartMs = null
+        state.preBreakWarned = false
+        state.handoffNotice = null
+        state.updatedAtMs = now
 
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_WORK_SEC, workDurationSec)
-            .putInt(KEY_SHORT_BREAK_SEC, shortBreakSec)
-            .putInt(KEY_AUTO_RESET_SEC, autoResetIdleSec)
-            .putBoolean(KEY_DND_ENABLED, dndEnabled)
-            .putString(KEY_DND_START, dndStart)
-            .putString(KEY_DND_END, dndEnd)
-            .apply()
+        cancelNotification(NOTIF_PRE_WARN_ID)
+
+        if (settings.autoStartRest) {
+            val durSec = if (isLong) settings.longBreakSec else settings.shortBreakSec
+            state.phase = "RESTING"
+            state.restEndsAtMs = now + durSec * 1000L
+            vibrateRestStart()
+            fireAutoRestStartedNotification(durSec, isLong)
+            sendUdpPacketAsync("action", action = "start_rest")
+        } else {
+            state.phase = "BREAK_DUE"
+            vibrateRestStart()
+            fireBreakDueNotification(isLong)
+        }
     }
 
-    private fun isLanAddress(urlStr: String): Boolean {
+    private fun handleAction(action: String, snoozeSec: Int?, broadcastUdp: Boolean) {
+        val now = System.currentTimeMillis()
+        synchronized(stateLock) {
+            when (action) {
+                "start_rest" -> {
+                    val isLong = state.currentBreakType == "long"
+                    val durSec = if (isLong) settings.longBreakSec else settings.shortBreakSec
+                    state.phase = "RESTING"
+                    state.accumulatedActiveMs = 0L
+                    state.activeSegmentStartMs = null
+                    state.snoozeUntilMs = null
+                    state.restEndsAtMs = now + durSec * 1000L
+                    state.preBreakWarned = false
+                    state.handoffNotice = null
+                    cancelPreWarnAndBreakNotifs()
+                }
+                "complete_rest" -> {
+                    state.cycleCount += 1
+                    state.accumulatedActiveMs = 0L
+                    state.restEndsAtMs = null
+                    state.snoozeUntilMs = null
+                    state.preBreakWarned = false
+                    state.handoffNotice = null
+                    if (screenInteractive) {
+                        state.phase = "ACTIVE"
+                        state.activeSegmentStartMs = now
+                        state.lastActiveAtMs = now
+                    } else {
+                        state.phase = "IDLE"
+                        state.activeSegmentStartMs = null
+                    }
+                    cancelPreWarnAndBreakNotifs()
+                }
+                "snooze" -> {
+                    val sec = (snoozeSec ?: 300).coerceIn(30, 1800)
+                    state.phase = "SNOOZED"
+                    state.activeSegmentStartMs = null
+                    state.restEndsAtMs = null
+                    state.snoozeUntilMs = now + sec * 1000L
+                    state.preBreakWarned = false
+                    cancelPreWarnAndBreakNotifs()
+                }
+                "skip", "reset" -> {
+                    state.accumulatedActiveMs = 0L
+                    state.restEndsAtMs = null
+                    state.snoozeUntilMs = null
+                    state.preBreakWarned = false
+                    state.handoffNotice = null
+                    if (action == "reset") state.cycleCount = 0
+                    if (screenInteractive) {
+                        state.phase = "ACTIVE"
+                        state.activeSegmentStartMs = now
+                        state.lastActiveAtMs = now
+                    } else {
+                        state.phase = "IDLE"
+                        state.activeSegmentStartMs = null
+                    }
+                    cancelPreWarnAndBreakNotifs()
+                }
+                "pause" -> {
+                    if (state.phase == "ACTIVE" && state.activeSegmentStartMs != null) {
+                        state.accumulatedActiveMs += max(0L, now - state.activeSegmentStartMs!!)
+                    }
+                    state.activeSegmentStartMs = null
+                    state.restEndsAtMs = null
+                    state.snoozeUntilMs = null
+                    state.preBreakWarned = false
+                    state.phase = "PAUSED"
+                    cancelPreWarnAndBreakNotifs()
+                }
+                "resume" -> {
+                    if (state.phase == "PAUSED") {
+                        if (screenInteractive) {
+                            state.phase = "ACTIVE"
+                            state.activeSegmentStartMs = now
+                            state.lastActiveAtMs = now
+                        } else {
+                            state.phase = "IDLE"
+                        }
+                    }
+                }
+            }
+            state.updatedAtMs = now
+        }
+
+        persistAndBroadcast(forceNotif = true)
+        if (broadcastUdp) {
+            sendUdpPacketAsync("action", action = action, snoozeSec = snoozeSec)
+        }
+    }
+
+    // ==================== 零配置 UDP 局域网接力（Port 3848） ====================
+
+    private fun registerWifiMonitor() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            isOnWifi = checkCurrentWifi(cm)
+            if (isOnWifi) startUdpRelay()
+
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    refreshWifiState(cm)
+                }
+
+                override fun onLost(network: Network) {
+                    refreshWifiState(cm)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    refreshWifiState(cm)
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterWifiMonitor() {
+        try {
+            val cb = networkCallback ?: return
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        } finally {
+            networkCallback = null
+        }
+    }
+
+    private fun checkCurrentWifi(cm: ConnectivityManager): Boolean {
         return try {
-            val host = URI(urlStr).host?.lowercase() ?: return false
-            host.startsWith("192.168.") ||
-                host.startsWith("10.") ||
-                host.endsWith(".local") ||
-                Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
+            val activeNet = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNet) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun isOnWifi(): Boolean {
-        val cm = connectivityManager ?: return true
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
-
-    private fun hasAnyInternet(): Boolean {
-        val cm = connectivityManager ?: return true
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    private fun registerNetworkWatcher() {
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            connectivityManager = cm
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    handler.post { onNetworkChanged() }
-                }
-
-                override fun onLost(network: Network) {
-                    handler.post { onNetworkChanged() }
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    handler.post { onNetworkChanged() }
-                }
-            }
-            networkCallback = cb
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            cm.registerNetworkCallback(req, cb)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun unregisterNetworkWatcher() {
-        try {
-            val cb = networkCallback ?: return
-            connectivityManager?.unregisterNetworkCallback(cb)
-            networkCallback = null
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun onNetworkChanged() {
-        if (isDestroyed) return
-        buildWsUrl() ?: return
-        val needWifi = isLanAddress(serverUrl)
-
-        if (needWifi && !isOnWifi()) {
-            handler.removeCallbacks(reconnectRunnable)
-            handler.removeCallbacks(onlineNotifTickRunnable)
-            if (webSocket != null) {
-                webSocket?.close(1000, "Left Wi-Fi")
-                webSocket = null
-            }
-            if (isConnected) {
-                isConnected = false
-                enterOfflineMode(System.currentTimeMillis())
-            } else {
-                updateOfflineNotification()
-            }
-            return
-        }
-
-        if (!isConnected && hasAnyInternet() && (!needWifi || isOnWifi())) {
-            handler.removeCallbacks(reconnectRunnable)
-            reconnectAttempt = 0
-            if (webSocket == null) {
-                connectWebSocket()
-            }
-        }
-    }
-
-    private fun buildWsUrl(): String? {
-        val trimmed = serverUrl.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return null
-        if (Regex("^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$", RegexOption.IGNORE_CASE).matches(trimmed)) {
-            return null
-        }
-        val wsBase = trimmed.replace(Regex("^http", RegexOption.IGNORE_CASE), "ws")
-        val encodedKey = URLEncoder.encode(syncKey, "UTF-8")
-        return "$wsBase/ws?syncKey=$encodedKey"
-    }
-
-    private fun reconnectWebSocket() {
-        handler.removeCallbacks(reconnectRunnable)
-        handler.removeCallbacks(onlineNotifTickRunnable)
-        webSocket?.close(1000, "Reconfigure")
-        webSocket = null
-        isConnected = false
-        reconnectAttempt = 0
-        connectWebSocket()
-    }
-
-    private fun connectWebSocket() {
-        if (isDestroyed) return
-        handler.removeCallbacks(reconnectRunnable)
-
-        val wsUrl = buildWsUrl()
-        if (wsUrl == null) {
-            enterOfflineMode(System.currentTimeMillis())
-            return
-        }
-
-        if (isLanAddress(serverUrl) && !isOnWifi()) {
-            enterOfflineMode(System.currentTimeMillis())
-            return
-        }
-
-        val request = Request.Builder().url(wsUrl).build()
-        webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                handler.post {
-                    isConnected = true
-                    reconnectAttempt = 0
-                    handler.removeCallbacks(offlineTickRunnable)
-
-                    val now = System.currentTimeMillis()
-                    if (offlineSegmentStartMs > 0L) {
-                        offlineStore.addSegment(deviceId, offlineSegmentStartMs, now)
-                        offlineSegmentStartMs = 0L
-                    }
-                    offlineAccumulatedMs = 0L
-                    offlineBreakDueNotified = false
-                    persistOfflineProgress()
-
-                    sendHello()
-                    if (isScreenActive) {
-                        handler.removeCallbacks(heartbeatRunnable)
-                        handler.postDelayed(heartbeatRunnable, 30_000L)
-                        handler.removeCallbacks(onlineNotifTickRunnable)
-                        handler.postDelayed(onlineNotifTickRunnable, 15_000L)
-                    }
-                    flushOfflineDataAsync()
-                }
-            }
-
-            override fun onMessage(ws: WebSocket, text: String) {
-                handler.post { handleServerMessage(text) }
-            }
-
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                handler.post { handleDisconnect() }
-            }
-
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                handler.post { handleDisconnect() }
-            }
-        })
-    }
-
-    private fun handleDisconnect() {
-        isConnected = false
-        webSocket = null
-        handler.removeCallbacks(onlineNotifTickRunnable)
-        if (isDestroyed) return
-
-        // 从在线平滑切回离线时，继承已经累计的活跃进度，不归零！
-        val now = System.currentTimeMillis()
-        if (onlinePhase == "ACTIVE" && onlineNextBreakAtMs > 0L) {
-            val localTarget = onlineNextBreakAtMs - serverClockOffsetMs
-            val remainMs = (localTarget - now).coerceAtLeast(0L)
-            val alreadyElapsed = (workDurationSec * 1000L - remainMs).coerceAtLeast(0L)
-            if (alreadyElapsed > offlineAccumulatedMs) {
-                offlineAccumulatedMs = alreadyElapsed
-            }
-        }
-
-        enterOfflineMode(now)
-
-        if (isLanAddress(serverUrl) && !isOnWifi()) return
-        if (!hasAnyInternet()) return
-
-        val delayMs = minOf(60_000L, 3_000L * (1L shl minOf(4, reconnectAttempt)))
-        reconnectAttempt++
-        handler.removeCallbacks(reconnectRunnable)
-        handler.postDelayed(reconnectRunnable, delayMs)
-    }
-
-    // ==================== 外出离线独立护眼与自动补传 ====================
-
-    private fun enterOfflineMode(now: Long) {
-        if (isScreenActive && offlineSegmentStartMs == 0L) {
-            offlineSegmentStartMs = now
-        }
-        if (isScreenActive) {
-            handler.removeCallbacks(offlineTickRunnable)
-            handler.postDelayed(offlineTickRunnable, 15_000L)
-        }
-        persistOfflineProgress()
-        updateOfflineNotification()
-    }
-
-    private fun onOfflineScreenUnlocked(now: Long) {
-        if (offlineLastIdleMs > 0L && (now - offlineLastIdleMs) >= autoResetIdleSec * 1000L) {
-            offlineAccumulatedMs = 0L
-            offlineBreakDueNotified = false
-            offlineSnoozeUntilMs = 0L
-        }
-        offlineSegmentStartMs = now
-        handler.removeCallbacks(offlineTickRunnable)
-        handler.postDelayed(offlineTickRunnable, 15_000L)
-        persistOfflineProgress()
-        updateOfflineNotification()
-    }
-
-    private fun onOfflineScreenOff(now: Long) {
-        if (offlineSegmentStartMs > 0L) {
-            val dur = (now - offlineSegmentStartMs).coerceAtLeast(0L)
-            offlineStore.addSegment(deviceId, offlineSegmentStartMs, now)
-            offlineAccumulatedMs += dur
-            offlineSegmentStartMs = 0L
-        }
-        offlineLastIdleMs = now
-        persistOfflineProgress()
-        updateOfflineNotification()
-    }
-
-    private fun isWithinOfflineDnd(): Boolean {
-        if (!dndEnabled) return false
-        fun parseMin(hhmm: String): Int {
-            val parts = hhmm.split(":")
-            val h = parts.getOrNull(0)?.toIntOrNull() ?: 0
-            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-            return h * 60 + m
-        }
-        val cal = Calendar.getInstance()
-        val cur = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val s = parseMin(dndStart)
-        val e = parseMin(dndEnd)
-        if (s == e) return false
-        return if (s < e) cur in s until e else (cur >= s || cur < e)
-    }
-
-    private fun evaluateOfflineEyeStrain() {
-        val now = System.currentTimeMillis()
-        val liveDur = if (offlineSegmentStartMs > 0L) (now - offlineSegmentStartMs).coerceAtLeast(0L) else 0L
-        val totalActiveMs = offlineAccumulatedMs + liveDur
-        val workMs = workDurationSec * 1000L
-
-        if (offlineSnoozeUntilMs > 0L && now < offlineSnoozeUntilMs) {
-            updateOfflineNotification()
-            return
-        }
-
-        if (totalActiveMs >= workMs && !offlineBreakDueNotified && !isWithinOfflineDnd()) {
-            offlineBreakDueNotified = true
-            showHighPriorityBreakNotification(
-                "20-20-20 护眼时间到！（离线守护）",
-                "已连续看手机 ${workDurationSec / 60} 分钟，请远眺 $shortBreakSec 秒放松双眼。"
-            )
-        }
-        updateOfflineNotification()
-    }
-
-    private fun formatRemainingZh(ms: Long): String {
-        val totalSec = (ms.coerceAtLeast(0L) + 999L) / 1000L
-        val min = totalSec / 60L
-        val sec = totalSec % 60L
-        return if (min > 0L) "${min}分${sec}秒" else "${sec}秒"
-    }
-
-    private fun updateOfflineNotification() {
-        val (segCount, evCount) = offlineStore.getCounts()
-        val pending = segCount + evCount
-        val now = System.currentTimeMillis()
-        val targetMs = computeOfflineNextBreakAtMs()
-        val remainMs = if (targetMs > now) targetMs - now else 0L
-
-        val suffix = if (pending > 0) " · 待补传${pending}条" else ""
-        val prefix = if (isLanAddress(serverUrl) && !isOnWifi()) {
-            "外出离线守护"
-        } else if (buildWsUrl() == null) {
-            "单机离线守护"
+    private fun refreshWifiState(cm: ConnectivityManager) {
+        val nowWifi = checkCurrentWifi(cm)
+        if (nowWifi == isOnWifi) return
+        isOnWifi = nowWifi
+        if (nowWifi) {
+            startUdpRelay()
+            sendUdpPacketAsync("beacon")
         } else {
-            "离线守护"
+            stopUdpRelay()
         }
-
-        val text = when {
-            offlineBreakDueNotified -> "$prefix · 用眼时间到，请远眺休息！"
-            isScreenActive && targetMs > now -> "$prefix · 剩余 ${formatRemainingZh(remainMs)}$suffix"
-            else -> "$prefix · 息屏休眠中$suffix"
-        }
-        val chronometerTarget = if (isScreenActive && targetMs > now && !offlineBreakDueNotified) targetMs else 0L
-        updateGuardNotification(text, chronometerTarget)
+        updateMulticastLock()
     }
 
-    private fun flushOfflineDataAsync() {
-        if (isFlushingOffline) return
-        val base = serverUrl.trim().trimEnd('/')
-        if (base.isEmpty() || !base.startsWith("http")) return
-        val payload = offlineStore.snapshotPayload() ?: return
-
-        isFlushingOffline = true
-        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        val req = Request.Builder()
-            .url("$base/api/v1/sync/batch")
-            .header("x-sync-key", syncKey)
-            .post(body)
-            .build()
-
-        httpClient.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                isFlushingOffline = false
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use { resp ->
-                    isFlushingOffline = false
-                    if (resp.isSuccessful) {
-                        offlineStore.clearAll()
-                        handler.post { refreshOnlineNotification() }
-                    }
-                }
-            }
-        })
-    }
-
-    private fun handleNotificationAction(action: String, snoozeSec: Int?) {
-        val now = System.currentTimeMillis()
-        if (isConnected) {
-            sendBreakAction(action, snoozeSec)
-            return
-        }
-        offlineStore.addBreakEvent(deviceId, deviceName, action, snoozeSec, now)
-        if (offlineSegmentStartMs > 0L) {
-            offlineStore.addSegment(deviceId, offlineSegmentStartMs, now)
-            offlineSegmentStartMs = if (isScreenActive) now else 0L
-        }
-        if (action == "snooze") {
-            offlineSnoozeUntilMs = now + (snoozeSec ?: 300) * 1000L
-            offlineBreakDueNotified = false
-        } else if (action == "pause") {
-            offlineSegmentStartMs = 0L
-        } else if (action == "resume") {
-            if (isScreenActive) offlineSegmentStartMs = now
+    private fun updateMulticastLock() {
+        if (isOnWifi && screenInteractive) {
+            acquireMulticastLock()
         } else {
-            offlineAccumulatedMs = 0L
-            offlineSnoozeUntilMs = 0L
-            offlineBreakDueNotified = false
+            releaseMulticastLock()
         }
-        persistOfflineProgress()
-        updateOfflineNotification()
     }
 
-    // ==================== 在线 WebSocket 消息处理与精准通知倒计时 ====================
-
-    private fun refreshOnlineNotification() {
-        if (!isConnected) return
-        val now = System.currentTimeMillis()
-        var targetLocalMs = 0L
-
-        val summary = when {
-            onlineInGame && onlineDeferredByGame -> "🎮 电脑游戏中 · 本局结束后提醒休息"
-            onlineInGame -> "🎮 电脑游戏防打扰中"
-            onlinePhase == "ACTIVE" && onlineNextBreakAtMs > 0L -> {
-                targetLocalMs = onlineNextBreakAtMs - serverClockOffsetMs
-                val remain = (targetLocalMs - now).coerceAtLeast(0L)
-                if (remain > 0L) "用眼计时中 · 剩余 ${formatRemainingZh(remain)}" else "用眼时间到，准备休息"
-            }
-            onlinePhase == "RESTING" && onlineRestEndsAtMs > 0L -> {
-                targetLocalMs = onlineRestEndsAtMs - serverClockOffsetMs
-                val remain = (targetLocalMs - now).coerceAtLeast(0L)
-                "正在远眺护眼 · 剩余 ${formatRemainingZh(remain)}"
-            }
-            onlinePhase == "SNOOZED" && onlineSnoozeUntilMs > 0L -> {
-                targetLocalMs = onlineSnoozeUntilMs - serverClockOffsetMs
-                val remain = (targetLocalMs - now).coerceAtLeast(0L)
-                "已推迟提醒 · 剩余 ${formatRemainingZh(remain)}"
-            }
-            onlinePhase == "BREAK_DUE" -> "用眼时间到，请向 6 米外远眺！"
-            onlinePhase == "PAUSED" -> "已暂停护眼计时"
-            else -> "全设备空闲 · 已准备跨端接力"
-        }
-
-        updateGuardNotification(summary, if (targetLocalMs > now) targetLocalMs else 0L)
-    }
-
-    private fun handleServerMessage(raw: String) {
+    private fun acquireMulticastLock() {
         try {
-            val json = JSONObject(raw)
-            val serverTime = json.optLong("serverTimeMs", 0L)
-            if (serverTime > 0L) {
-                serverClockOffsetMs = serverTime - System.currentTimeMillis()
+            if (multicastLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                multicastLock = wm.createMulticastLock("AntiEyeUdpRelay").apply {
+                    setReferenceCounted(false)
+                }
             }
-
-            when (json.optString("type")) {
-                "settings.updated" -> {
-                    json.optJSONObject("settings")?.let { saveRulesToPrefs(it) }
-                }
-                "welcome", "state.updated" -> {
-                    json.optJSONObject("settings")?.let { saveRulesToPrefs(it) }
-                    val state = json.optJSONObject("state") ?: return
-                    onlinePhase = state.optString("phase", "IDLE")
-                    onlineAccumulatedMs = state.optLong("accumulatedActiveMs", 0L)
-                    onlineNextBreakAtMs = state.optLong("nextBreakAtMs", 0L)
-                    onlineRestEndsAtMs = state.optLong("restEndsAtMs", 0L)
-                    onlineSnoozeUntilMs = state.optLong("snoozeUntilMs", 0L)
-                    onlineInGame = state.optBoolean("inGame", false)
-                    onlineDeferredByGame = state.optBoolean("breakDeferredByGame", false)
-
-                    refreshOnlineNotification()
-                    if (onlinePhase != "BREAK_DUE" || onlineInGame || onlineDeferredByGame) {
-                        cancelBreakNotification()
-                    }
-                }
-                "break.trigger" -> {
-                    val stateObj = json.optJSONObject("state")
-                    if (stateObj?.optBoolean("inGame", false) == true) return
-                    val targetId = json.optString("targetDeviceId", "")
-                    val afterGame = json.optBoolean("afterGame", false)
-                    val shouldAlertHere = isScreenActive || targetId.isEmpty() || targetId == deviceId
-                    if (shouldAlertHere) {
-                        val breakType = json.optString("breakType", "short")
-                        val durationSec = json.optInt("durationSec", 20)
-                        val title = when {
-                            afterGame -> "🎮 刚打完一局游戏，该护眼休息啦！"
-                            breakType == "long" -> "该长休息一下啦！"
-                            else -> "20-20-20 护眼时间到！"
-                        }
-                        val body = if (breakType == "long") {
-                            "请点击「完成休息」，离开屏幕休息 ${durationSec / 60} 分钟。"
-                        } else {
-                            "请点击「完成休息」，向 6 米外凝望 $durationSec 秒放松双眼。"
-                        }
-                        showHighPriorityBreakNotification(title, body)
-                    }
-                }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun sendJson(obj: JSONObject) {
-        webSocket?.send(obj.toString())
-    }
-
-    private fun sendHello() {
-        sendJson(JSONObject().apply {
-            put("type", "hello")
-            put("deviceId", deviceId)
-            put("deviceName", deviceName)
-            put("platform", "android")
-            put("isActive", isScreenActive)
-            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
-        })
-    }
-
-    private fun sendDeviceActive() {
-        sendJson(JSONObject().apply {
-            put("type", "device.active")
-            put("eventId", "and_${System.currentTimeMillis()}")
-            put("deviceId", deviceId)
-            put("deviceName", deviceName)
-            put("platform", "android")
-            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
-        })
-    }
-
-    private fun sendDeviceIdle(ts: Long) {
-        sendJson(JSONObject().apply {
-            put("type", "device.idle")
-            put("eventId", "and_idle_$ts")
-            put("deviceId", deviceId)
-            put("lastInputAtMs", ts + serverClockOffsetMs)
-            put("clientTsMs", ts + serverClockOffsetMs)
-        })
-    }
-
-    private fun sendBreakAction(action: String, snoozeSec: Int?) {
-        sendJson(JSONObject().apply {
-            put("type", "break.action")
-            put("eventId", "and_act_${System.currentTimeMillis()}")
-            put("deviceId", deviceId)
-            put("action", action)
-            if (snoozeSec != null) put("snoozeSec", snoozeSec)
-            put("clientTsMs", System.currentTimeMillis() + serverClockOffsetMs)
-        })
-    }
-
-    private fun broadcastLocalState(active: Boolean) {
-        val intent = Intent(ACTION_SCREEN_STATE).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_IS_ACTIVE, active)
-            putExtra(EXTRA_TIMESTAMP, System.currentTimeMillis())
-        }
-        sendBroadcast(intent)
-    }
-
-    private fun createChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_GUARD, "护眼后台守护", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "保持与 Windows 桌面端的实时用眼无缝接力与离线守护"
-                    setShowBadge(false)
-                }
-            )
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_BREAK, "护眼休息强提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "到达 20-20-20 用眼阈值时横幅强提醒"
-                    enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 200, 120, 200)
-                }
-            )
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {
         }
     }
 
-    private fun buildGuardNotification(statusText: String, countdownTargetLocalMs: Long): Notification {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pi = PendingIntent.getActivity(
-            this, 0, launchIntent,
+    private fun startUdpRelay() {
+        if (udpRunning) return
+        udpRunning = true
+        updateMulticastLock()
+        val t = Thread {
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(UDP_PORT))
+                }
+                udpSocket = sock
+                val buf = ByteArray(2048)
+                while (udpRunning && !Thread.currentThread().isInterrupted) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    sock.receive(packet)
+                    val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    handleIncomingUdp(text)
+                }
+            } catch (_: Exception) {
+                // 静默退出（Wi-Fi 断开或服务停止）
+            } finally {
+                try {
+                    sock?.close()
+                } catch (_: Exception) {
+                }
+                if (udpSocket === sock) udpSocket = null
+                udpRunning = false
+            }
+        }.apply {
+            name = "AntiEye-UDP-Relay"
+            isDaemon = true
+        }
+        udpThread = t
+        t.start()
+    }
+
+    private fun stopUdpRelay() {
+        udpRunning = false
+        try {
+            udpSocket?.close()
+        } catch (_: Exception) {
+        }
+        udpSocket = null
+        udpThread?.interrupt()
+        udpThread = null
+        releaseMulticastLock()
+    }
+
+    private fun handleIncomingUdp(raw: String) {
+        try {
+            val pkt = JSONObject(raw)
+            if (pkt.optInt("v", 0) != 2) return
+            val remoteId = pkt.optString("deviceId", "")
+            if (remoteId.isBlank() || remoteId == deviceId) return
+
+            val type = pkt.optString("type", "")
+            val remoteName = pkt.optString("deviceName", "电脑端")
+            val remotePlatform = pkt.optString("platform", "windows")
+            val remoteActive = pkt.optBoolean("active", false)
+            val remoteElapsed = pkt.optLong("elapsedMs", 0L).coerceAtLeast(0L)
+            val remoteInGame = pkt.optBoolean("inGame", false)
+            val remoteGameName = if (pkt.isNull("gameName")) null else pkt.optString("gameName").takeIf { it.isNotBlank() }
+            val now = System.currentTimeMillis()
+
+            if (type == "action") {
+                val action = pkt.optString("action", "")
+                val snooze = if (pkt.has("snoozeSec")) pkt.optInt("snoozeSec", 300) else null
+                if (action.isNotBlank()) {
+                    mainHandler.post { handleAction(action, snooze, broadcastUdp = false) }
+                }
+                return
+            }
+
+            var changed = false
+            synchronized(stateLock) {
+                state.peer = PeerData(
+                    deviceId = remoteId,
+                    deviceName = remoteName,
+                    platform = remotePlatform,
+                    active = remoteActive,
+                    inGame = remoteInGame,
+                    gameName = remoteGameName,
+                    lastSeenMs = now,
+                    lastActiveMs = if (remoteActive) now else (state.peer?.lastActiveMs ?: now),
+                    elapsedMs = remoteElapsed,
+                )
+
+                if (type == "settings") {
+                    val remoteSettings = pkt.optJSONObject("settings")
+                    if (remoteSettings != null) {
+                        val remoteUpdated = remoteSettings.optLong("updatedAtMs", 0L)
+                        if (remoteUpdated > settings.updatedAtMs) {
+                            settings = settings.applyPatch(remoteSettings, remoteUpdated)
+                            persistSettings()
+                            changed = true
+                        }
+                    }
+                } else if (type == "beacon" || type == "idle") {
+                    // 无感接力：对端用眼时长更长时自动接过累计值（前提：当前不在休息/暂停/推迟中）
+                    val maxAllowed = settings.workDurationSec * 1000L
+                    val cappedRemote = min(remoteElapsed, maxAllowed)
+                    if (state.phase == "ACTIVE" || state.phase == "IDLE") {
+                        val localEff = state.effectiveActiveMs(now)
+                        if (cappedRemote > localEff + 5_000L) {
+                            state.accumulatedActiveMs = cappedRemote
+                            if (state.phase == "ACTIVE") {
+                                state.activeSegmentStartMs = now
+                            }
+                            state.lastActiveAtMs = now
+                            state.handoffNotice = "已接力 $remoteName 用眼时长"
+                            state.updatedAtMs = now
+                            changed = true
+                        }
+                    }
+                }
+            }
+
+            if (changed) {
+                mainHandler.post { persistAndBroadcast(forceNotif = true) }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendUdpPacketAsync(type: String, action: String? = null, snoozeSec: Int? = null) {
+        if (!isOnWifi) return
+        val payload = synchronized(stateLock) {
+            val now = System.currentTimeMillis()
+            JSONObject().apply {
+                put("v", 2)
+                put("type", type)
+                put("deviceId", deviceId)
+                put("deviceName", deviceName)
+                put("platform", "android")
+                put("active", screenInteractive && state.phase == "ACTIVE")
+                put("phase", state.phase)
+                put("elapsedMs", state.effectiveActiveMs(now))
+                put("inGame", false)
+                put("gameName", JSONObject.NULL)
+                if (action != null) put("action", action)
+                if (snoozeSec != null) put("snoozeSec", snoozeSec)
+                if (type == "settings") put("settings", settings.toJson())
+                put("ts", now)
+            }.toString()
+        }
+
+        ioExecutor.execute {
+            try {
+                val data = payload.toByteArray(Charsets.UTF_8)
+                val targets = getBroadcastAddresses()
+                val sock = udpSocket
+                if (sock != null && !sock.isClosed) {
+                    for (addr in targets) {
+                        try {
+                            sock.send(DatagramPacket(data, data.size, addr, UDP_PORT))
+                        } catch (_: Exception) {
+                        }
+                    }
+                } else {
+                    DatagramSocket().use { tmp ->
+                        tmp.broadcast = true
+                        for (addr in targets) {
+                            try {
+                                tmp.send(DatagramPacket(data, data.size, addr, UDP_PORT))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun getBroadcastAddresses(): List<InetAddress> {
+        val result = LinkedHashSet<InetAddress>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ia in iface.interfaceAddresses) {
+                    val bcast = ia.broadcast
+                    if (bcast is Inet4Address) {
+                        result.add(bcast)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            result.add(InetAddress.getByName("255.255.255.255"))
+        } catch (_: Exception) {
+        }
+        return result.toList()
+    }
+
+    // ==================== 通知与震动 ====================
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_GUARD, "护眼常驻守护", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "在通知栏显示实时倒计时并提供快捷远眺/暂停按钮"
+                setShowBadge(false)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_PRE_WARN, "远眺前轻预告", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "开始远眺前 15 秒温和预告，支持直接点推迟"
+                enableVibration(false)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_BREAK, "护眼远眺提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "到达护眼时间时弹出提醒"
+                enableVibration(true)
+            }
+        )
+    }
+
+    private fun serviceActionIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, EyeGuardService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this,
+            reqCode,
+            intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun buildGuardNotification(): Notification {
+        val now = System.currentTimeMillis()
+        val openAppIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val contentPi = PendingIntent.getActivity(
+            this,
+            10,
+            openAppIntent ?: Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        var title = "Anti-Eye 护眼守护中"
+        var body = "亮屏自动计时 · 息屏自动休眠"
+        var targetLocalMs: Long? = null
+        var phaseSnapshot = "IDLE"
+
+        synchronized(stateLock) {
+            phaseSnapshot = state.phase
+            val peerTag = if (state.peer?.active == true) " · 已接力 ${state.peer!!.deviceName}" else ""
+            when (state.phase) {
+                "ACTIVE" -> {
+                    val nextAt = state.nextBreakAtMs(settings, now) ?: (now + settings.workDurationSec * 1000L)
+                    val remSec = max(0L, (nextAt - now + 999L) / 1000L)
+                    targetLocalMs = nextAt
+                    title = "距离下次远眺 · ${formatMmSs(remSec)}"
+                    body = (if (settings.autoStartRest) "到点自动开始远眺" else "到点弹出远眺提醒") + peerTag
+                }
+                "RESTING" -> {
+                    val ends = state.restEndsAtMs ?: (now + settings.shortBreakSec * 1000L)
+                    val remSec = max(0L, (ends - now + 999L) / 1000L)
+                    targetLocalMs = ends
+                    title = "正在远眺放松 · 剩 ${remSec}s"
+                    body = "请抬头望向 6 米外，结束后将轻震提醒"
+                }
+                "SNOOZED" -> {
+                    val until = state.snoozeUntilMs ?: (now + 300_000L)
+                    val remSec = max(0L, (until - now + 999L) / 1000L)
+                    targetLocalMs = until
+                    title = "已推迟远眺 · 剩 ${formatMmSs(remSec)}"
+                    body = "稍后将再次为你开启护眼远眺"
+                }
+                "BREAK_DUE" -> {
+                    title = "护眼远眺时间到！"
+                    body = "点击下方「立即远眺」放松 20 秒"
+                }
+                "PAUSED" -> {
+                    title = "护眼守护已暂停"
+                    body = "点击下方「恢复守护」继续计时"
+                }
+                else -> {
+                    title = "Anti-Eye 待机守护中"
+                    body = "亮屏后自动继续护眼计时$peerTag"
+                }
+            }
+        }
+
         val builder = NotificationCompat.Builder(this, CHANNEL_GUARD)
-            .setContentTitle("Anti-Eye 跨端护眼守护中")
-            .setContentText(statusText)
+            .setContentTitle(title)
+            .setContentText(body)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentIntent(pi)
+            .setContentIntent(contentPi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
 
-        // 使用 Android 系统原生倒计时 Chronometer：零耗电且在通知栏精确到秒实时跳动！
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && countdownTargetLocalMs > System.currentTimeMillis()) {
-            builder
-                .setWhen(countdownTargetLocalMs)
-                .setShowWhen(true)
-                .setUsesChronometer(true)
-                .setChronometerCountDown(true)
+        if (targetLocalMs != null && targetLocalMs!! > now + 1000L) {
+            builder.setWhen(targetLocalMs!!)
+            builder.setShowWhen(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setUsesChronometer(true)
+                builder.setChronometerCountDown(true)
+            }
         } else {
             builder.setShowWhen(false)
         }
 
+        // 常驻通知栏直接提供快捷操作按钮，几乎不用打开 App
+        when (phaseSnapshot) {
+            "RESTING" -> {
+                builder.addAction(0, "完成远眺", serviceActionIntent(ACTION_NOTIF_COMPLETE_REST, 101))
+                builder.addAction(0, "推迟 5m", serviceActionIntent(ACTION_NOTIF_SNOOZE, 102))
+            }
+            "PAUSED" -> {
+                builder.addAction(0, "恢复守护", serviceActionIntent(ACTION_NOTIF_TOGGLE_PAUSE, 103))
+                builder.addAction(0, "立即远眺", serviceActionIntent(ACTION_NOTIF_START_REST, 104))
+            }
+            else -> {
+                builder.addAction(0, "立即远眺", serviceActionIntent(ACTION_NOTIF_START_REST, 105))
+                builder.addAction(0, "暂停", serviceActionIntent(ACTION_NOTIF_TOGGLE_PAUSE, 106))
+            }
+        }
+
+        lastNotifUpdateMs = now
+        lastNotifPhase = phaseSnapshot
         return builder.build()
     }
 
-    private fun updateGuardNotification(statusText: String, countdownTargetLocalMs: Long) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_GUARD_ID, buildGuardNotification(statusText, countdownTargetLocalMs))
-    }
-
-    private fun showHighPriorityBreakNotification(title: String, body: String) {
-        val openIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    private fun updateGuardNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_GUARD_ID, buildGuardNotification())
+        } catch (_: Exception) {
         }
-        val openPi = PendingIntent.getActivity(
-            this, 10, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val restPi = PendingIntent.getService(
-            this, 11,
-            Intent(this, EyeGuardService::class.java).setAction(ACTION_BREAK_REST),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val snoozePi = PendingIntent.getService(
-            this, 12,
-            Intent(this, EyeGuardService::class.java).setAction(ACTION_BREAK_SNOOZE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notif = NotificationCompat.Builder(this, CHANNEL_BREAK)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openPi)
-            .setFullScreenIntent(openPi, true)
-            .addAction(0, "完成休息", restPi)
-            .addAction(0, "推迟 5 分钟", snoozePi)
-            .setAutoCancel(true)
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_BREAK_ID, notif)
     }
 
-    private fun cancelBreakNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIF_BREAK_ID)
+    private fun firePreWarnNotification(remainSec: Int) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val notif = NotificationCompat.Builder(this, CHANNEL_PRE_WARN)
+                .setContentTitle("${remainSec} 秒后开始护眼远眺")
+                .setContentText("若正在忙，可直接点击下方按钮推迟 5 分钟")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setTimeoutAfter((remainSec + 3) * 1000L)
+                .addAction(0, "推迟 5 分钟", serviceActionIntent(ACTION_NOTIF_SNOOZE, 201))
+                .build()
+            nm.notify(NOTIF_PRE_WARN_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun fireAutoRestStartedNotification(durSec: Int, isLong: Boolean) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val title = if (isLong) "已自动开始长休（${durSec / 60} 分钟）" else "已自动开始远眺（${durSec} 秒）"
+            val notif = NotificationCompat.Builder(this, CHANNEL_BREAK)
+                .setContentTitle(title)
+                .setContentText("无需点击，抬头看看远处吧 · 结束将轻震两下提醒")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setTimeoutAfter(durSec * 1000L)
+                .addAction(0, "推迟 5 分钟", serviceActionIntent(ACTION_NOTIF_SNOOZE, 202))
+                .build()
+            nm.notify(NOTIF_BREAK_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun fireBreakDueNotification(isLong: Boolean) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val title = if (isLong) "该进行一次长休啦！" else "20-20-20 护眼时间到！"
+            val notif = NotificationCompat.Builder(this, CHANNEL_BREAK)
+                .setContentTitle(title)
+                .setContentText("抬头向 6 米外远眺 20 秒，让睫状肌彻底放松")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .addAction(0, "立即远眺", serviceActionIntent(ACTION_NOTIF_START_REST, 203))
+                .addAction(0, "推迟 5 分钟", serviceActionIntent(ACTION_NOTIF_SNOOZE, 204))
+                .build()
+            nm.notify(NOTIF_BREAK_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelPreWarnAndBreakNotifs() {
+        cancelNotification(NOTIF_PRE_WARN_ID)
+        cancelNotification(NOTIF_BREAK_ID)
+    }
+
+    private fun cancelNotification(id: Int) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(id)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun vibrateRestStart() {
+        if (!settings.soundEnabled) return
+        vibratePattern(longArrayOf(0L, 120L))
+    }
+
+    private fun vibrateRestComplete() {
+        if (!settings.soundEnabled) return
+        // 双轻震动（哒-哒），无需看屏幕即可知道 20 秒远眺已完成
+        vibratePattern(longArrayOf(0L, 130L, 100L, 130L))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibratePattern(timings: LongArray) {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (!vibrator.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+            } else {
+                vibrator.vibrate(timings, -1)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    // ==================== 工具与持久化 ====================
+
+    private fun startForegroundSafely(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_GUARD_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_GUARD_ID, notification)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isScreenUnlocked(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
+    private fun isInDnd(nowMs: Long): Boolean {
+        if (!settings.dndEnabled) return false
+        val startMin = parseHhMm(settings.dndStart) ?: return false
+        val endMin = parseHhMm(settings.dndEnd) ?: return false
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val cur = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return if (startMin <= endMin) {
+            cur in startMin until endMin
+        } else {
+            cur >= startMin || cur < endMin
+        }
+    }
+
+    private fun parseHhMm(s: String): Int? {
+        val parts = s.split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        return h * 60 + m
+    }
+
+    private fun formatMmSs(totalSec: Long): String {
+        val s = max(0L, totalSec)
+        val m = s / 60
+        val rem = s % 60
+        return String.format("%02d:%02d", m, rem)
+    }
+
+    private fun buildSnapshotJson(): JSONObject {
+        synchronized(stateLock) {
+            val now = System.currentTimeMillis()
+            return JSONObject().apply {
+                put("state", state.toJson(settings, now))
+                put("settings", settings.toJson())
+            }
+        }
+    }
+
+    private fun persistSettings() {
+        val raw = synchronized(stateLock) { settings.toJson().toString() }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SETTINGS_JSON, raw)
+            .apply()
+    }
+
+    private fun persistState() {
+        val raw = synchronized(stateLock) {
+            state.toJson(settings, System.currentTimeMillis()).toString()
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_STATE_JSON, raw)
+            .apply()
+    }
+
+    private fun broadcastSnapshotToUi() {
+        try {
+            val intent = Intent(ACTION_STATE_UPDATE).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_SNAPSHOT_JSON, buildSnapshotJson().toString())
+            }
+            sendBroadcast(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistAndBroadcast(forceNotif: Boolean) {
+        persistState()
+        if (forceNotif) updateGuardNotification()
+        broadcastSnapshotToUi()
     }
 }

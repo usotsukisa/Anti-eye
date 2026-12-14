@@ -1,24 +1,21 @@
 {
   "name": "anti-eye",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Anti-Eye — 跨平台（Windows + Android）Material Design 3 无缝接力护眼助手",
+  "description": "Anti-Eye v2.0 纯净版 — Windows + Android Material Design 3 零点击护眼提醒与局域网无感接力工具",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=@anti-eye/shared && npm run build --workspace=@anti-eye/web && npm run build --workspace=@anti-eye/server && npm run build --workspace=@anti-eye/desktop",
+    "build": "npm run build --workspace=@anti-eye/shared && npm run build --workspace=@anti-eye/web && npm run build --workspace=@anti-eye/desktop",
     "build:shared": "npm run build --workspace=@anti-eye/shared",
-    "build:server": "npm run build --workspace=@anti-eye/server",
     "build:web": "npm run build --workspace=@anti-eye/web",
     "build:desktop": "npm run build --workspace=@anti-eye/desktop",
-    "dev:server": "npm run dev --workspace=@anti-eye/server",
     "dev:web": "npm run dev --workspace=@anti-eye/web",
-    "start:server": "npm run start --workspace=@anti-eye/server",
     "start:desktop": "npm run start --workspace=@anti-eye/desktop",
     "package:win": "npm run build && npm run package:win --workspace=@anti-eye/desktop",
-    "test": "npm run test --workspace=@anti-eye/shared && npm run test --workspace=@anti-eye/server"
+    "test": "npm run test --workspace=@anti-eye/shared"
   },
   "devDependencies": {
     "typescript": "^5.8.2"

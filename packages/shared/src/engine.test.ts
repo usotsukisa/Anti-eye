@@ -3,252 +3,159 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
   applyBreakAction,
-  applyDeviceActive,
-  applyDeviceIdle,
-  applyGameState,
   createInitialState,
-  mergeActivityIntervals,
-  tickState,
+  onGameStateChange,
+  onLocalActive,
+  onLocalIdle,
+  onPeerPacket,
+  tickEyeState,
 } from './engine.js';
-import type { DevicePresence } from './types.js';
 
-describe('Anti-Eye Global Eye-Strain State Machine', () => {
-  const settings = { ...DEFAULT_SETTINGS, workDurationSec: 1200, shortBreakSec: 20, autoResetIdleSec: 20 };
+describe('Anti-Eye v2.0 Pure Local + UDP Peer State Machine', () => {
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    workDurationSec: 1200,
+    shortBreakSec: 20,
+    autoResetIdleSec: 20,
+    autoStartRest: true,
+    preBreakWarnSec: 15,
+  };
 
-  it('无缝接力：PC 用眼 15 分钟离开，10 秒后手机解锁应接续剩余 5 分钟', () => {
+  it('零点击黄金闭环：提前 15s 轻预告 -> 到点自动进入 20s 远眺 -> 20s 后自动结束', () => {
     const t0 = 1_700_000_000_000;
     let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
 
-    // 1. PC 开始活跃
-    const r1 = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-    });
-    state = r1.state;
-    devices = r1.devices;
+    ({ state } = onLocalActive(state, settings, t0));
     assert.equal(state.phase, 'ACTIVE');
-    assert.equal(state.nextBreakAtMs, t0 + 1200_000);
 
-    // 2. 15 分钟后 PC 离开（真实最后输入为 t0 + 15min）
-    const t15 = t0 + 15 * 60_000;
-    const r2 = applyDeviceIdle(state, devices, settings, {
-      deviceId: 'pc-1',
-      lastInputAtMs: t15,
-      nowMs: t15 + 30_000,
-    });
-    state = r2.state;
-    devices = r2.devices;
-    assert.equal(state.phase, 'IDLE');
-    assert.equal(state.accumulatedActiveMs, 15 * 60_000);
+    // T - 10s（进入 15 秒预警窗口）
+    const warn = tickEyeState(state, settings, true, t0 + 1190_000);
+    state = warn.state;
+    assert.equal(warn.effects.preBreakWarning, true);
+    assert.equal(state.preBreakWarned, true);
 
-    // 3. 仅隔 10 秒（< 20s 休息阈值）手机亮屏解锁
-    const tPhone = t15 + 10_000;
-    const r3 = applyDeviceActive(state, devices, settings, {
-      deviceId: 'android-1',
-      deviceName: 'Pixel Android',
-      platform: 'android',
-      nowMs: tPhone,
-    });
-    state = r3.state;
-    devices = r3.devices;
-    assert.equal(state.phase, 'ACTIVE');
-    assert.equal(state.accumulatedActiveMs, 15 * 60_000);
-    assert.equal(state.nextBreakAtMs, tPhone + 5 * 60_000);
-    assert.equal(state.primaryDeviceId, 'android-1');
-    assert.ok(state.lastHandoff);
-    assert.equal(state.lastHandoff.fromDeviceName, 'Windows PC');
-    assert.equal(state.lastHandoff.toDeviceName, 'Pixel Android');
-    assert.equal(state.lastHandoff.gapSec, 10);
+    // 同一轮不重复触发预告
+    const warnAgain = tickEyeState(state, settings, true, t0 + 1195_000);
+    assert.equal(warnAgain.effects.preBreakWarning, undefined);
+
+    // T = 20:00 到点：零点击自动进入 RESTING
+    const due = tickEyeState(state, settings, true, t0 + 1200_000);
+    state = due.state;
+    assert.equal(state.phase, 'RESTING');
+    assert.equal(due.effects.restStarted, true);
+    assert.equal(state.restEndsAtMs, t0 + 1220_000);
+
+    // 20 秒结束：自动完成休息并开启下一轮
+    const finished = tickEyeState(state, settings, true, t0 + 1220_000);
+    assert.equal(finished.state.phase, 'ACTIVE');
+    assert.equal(finished.state.cycleCount, 1);
+    assert.equal(finished.effects.restCompleted, true);
   });
 
-  it('自然休息重置：PC 离开 30 秒（>= 20s 阈值）后再拿手机应自动重置计时', () => {
+  it('手动确认模式（autoStartRest = false）：到点进入 BREAK_DUE 等待点击', () => {
+    const t0 = 1_700_000_000_000;
+    const manualSettings = { ...settings, autoStartRest: false };
+    let state = createInitialState(t0);
+    ({ state } = onLocalActive(state, manualSettings, t0));
+
+    const due = tickEyeState(state, manualSettings, true, t0 + 1200_000);
+    assert.equal(due.state.phase, 'BREAK_DUE');
+    assert.equal(due.effects.breakDue, true);
+  });
+
+  it('局域网 UDP 无感接力：PC 用眼 15m 离开，10 秒后手机亮屏无缝接续剩余 5m', () => {
+    const t0 = 1_700_000_000_000;
+    let phoneState = createInitialState(t0);
+
+    // 收到 PC 发来的局域网 UDP 离开包（累计已用眼 15 分钟）
+    const peerRes = onPeerPacket(
+      phoneState,
+      settings,
+      {
+        v: 2,
+        type: 'idle',
+        deviceId: 'win-1',
+        deviceName: 'Windows 电脑',
+        platform: 'windows',
+        active: false,
+        phase: 'IDLE',
+        elapsedMs: 15 * 60_000,
+        inGame: false,
+        gameName: null,
+        ts: t0,
+      },
+      false,
+      t0,
+    );
+    phoneState = peerRes.state;
+
+    // 10 秒后手机解锁亮屏（< 20s 休息阈值）-> 无缝接力剩余 5 分钟！
+    const wake = onLocalActive(phoneState, settings, t0 + 10_000);
+    assert.equal(wake.state.phase, 'ACTIVE');
+    assert.equal(wake.state.accumulatedActiveMs, 15 * 60_000);
+    assert.equal(wake.state.nextBreakAtMs, t0 + 10_000 + 5 * 60_000);
+    assert.ok(wake.state.handoffNotice?.includes('Windows 电脑'));
+  });
+
+  it('自然休息重置：空闲 >= 20 秒后自动清零重新计时', () => {
     const t0 = 1_700_000_000_000;
     let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
+    ({ state } = onLocalActive(state, settings, t0));
+    ({ state } = onLocalIdle(state, t0 + 10 * 60_000, t0 + 10 * 60_000));
 
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-    }));
-
-    const t15 = t0 + 15 * 60_000;
-    ({ state, devices } = applyDeviceIdle(state, devices, settings, {
-      deviceId: 'pc-1',
-      lastInputAtMs: t15,
-      nowMs: t15,
-    }));
-
-    // 30 秒后手机解锁
-    const tPhone = t15 + 30_000;
-    const r3 = applyDeviceActive(state, devices, settings, {
-      deviceId: 'android-1',
-      deviceName: 'Android Phone',
-      platform: 'android',
-      nowMs: tPhone,
-    });
-    assert.equal(r3.state.phase, 'ACTIVE');
-    assert.equal(r3.state.accumulatedActiveMs, 0);
-    assert.equal(r3.state.nextBreakAtMs, tPhone + 1200_000);
-    assert.equal(r3.breakRecord?.status, 'auto_rested');
+    const afterRest = onLocalActive(state, settings, t0 + 10 * 60_000 + 30_000);
+    assert.equal(afterRest.state.accumulatedActiveMs, 0);
   });
 
-  it('双端同时活跃防重复计时：PC 与手机同时亮屏不双倍扣减倒计时', () => {
+  it('游戏防打扰：对局期间不发预告、不弹休息，一局结束立刻自动进入局后远眺', () => {
     const t0 = 1_700_000_000_000;
     let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
+    ({ state } = onLocalActive(state, settings, t0));
+    ({ state } = onGameStateChange(state, settings, true, 'League of Legends', t0 + 600_000));
 
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-    }));
-
-    // 5 分钟后手机也亮屏
-    const t5 = t0 + 5 * 60_000;
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'android-1',
-      deviceName: 'Android Phone',
-      platform: 'android',
-      nowMs: t5,
-    }));
-
-    assert.equal(state.nextBreakAtMs, t0 + 1200_000);
-    assert.equal(state.activeDeviceIds.length, 2);
-
-    // 10 分钟时 PC 进入空闲，手机仍活跃 -> 计时连续不停
-    const t10 = t0 + 10 * 60_000;
-    ({ state, devices } = applyDeviceIdle(state, devices, settings, {
-      deviceId: 'pc-1',
-      lastInputAtMs: t10,
-      nowMs: t10,
-    }));
-    assert.equal(state.phase, 'ACTIVE');
-    assert.equal(state.nextBreakAtMs, t0 + 1200_000);
-    assert.equal(state.primaryDeviceId, 'android-1');
-  });
-
-  it('到点触发休息、推迟、休息倒计时自动完成', () => {
-    const t0 = 1_700_000_000_000;
-    let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
-
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-      leaseMs: 1_500_000,
-    }));
-
-    // 20 分钟到点
-    const t20 = t0 + 1200_000;
-    const tick1 = tickState(state, devices, settings, t20);
-    assert.equal(tick1.breakTriggered, true);
-    assert.equal(tick1.state.phase, 'BREAK_DUE');
-
-    // 手机点击推迟 5 分钟
-    const snoozeRes = applyBreakAction(tick1.state, tick1.devices, settings, {
-      deviceId: 'android-1',
-      action: 'snooze',
-      snoozeSec: 300,
-      nowMs: t20 + 2000,
-    });
-    assert.equal(snoozeRes.state.phase, 'SNOOZED');
-
-    // 开始休息 -> 20s 后自动完成并进入下一轮
-    const restRes = applyBreakAction(snoozeRes.state, snoozeRes.devices, settings, {
-      deviceId: 'pc-1',
-      action: 'start_rest',
-      nowMs: t20 + 5000,
-    });
-    assert.equal(restRes.state.phase, 'RESTING');
-    const doneTick = tickState(restRes.state, restRes.devices, settings, t20 + 26_000);
-    assert.equal(doneTick.state.phase, 'ACTIVE');
-    assert.equal(doneTick.state.cycleCount, 1);
-    assert.equal(doneTick.breakRecord?.status, 'completed');
-  });
-
-  it('设备异常掉线租约过期后自动回退 IDLE', () => {
-    const t0 = 1_700_000_000_000;
-    let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
-
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-      leaseMs: 90_000,
-    }));
-
-    const expired = tickState(state, devices, settings, t0 + 95_000);
-    assert.equal(expired.state.phase, 'IDLE');
-    assert.equal(expired.state.activeDeviceIds.length, 0);
-  });
-
-  it('扫描线区间并集归并：准确去重重叠用眼区间', () => {
-    const res = mergeActivityIntervals([
-      { startedAtMs: 0, endedAtMs: 600_000 },         // PC: 0 - 10min
-      { startedAtMs: 300_000, endedAtMs: 900_000 },   // Phone: 5 - 15min (与 PC 重叠 5min)
-      { startedAtMs: 1_200_000, endedAtMs: 1_500_000 }, // 20 - 25min
-    ]);
-    assert.equal(res.intervals.length, 2);
-    assert.equal(res.totalMs, 1_200_000); // 15min + 5min = 20min，而非 25min
-    assert.equal(res.longestMs, 900_000);
-  });
-
-  it('游戏防打扰：对局期间到点不弹窗，一局游戏结束后立即触发提醒', () => {
-    const t0 = 1_700_000_000_000;
-    let state = createInitialState(t0);
-    let devices: DevicePresence[] = [];
-
-    ({ state, devices } = applyDeviceActive(state, devices, settings, {
-      deviceId: 'pc-1',
-      deviceName: 'Windows PC',
-      platform: 'windows',
-      nowMs: t0,
-      leaseMs: 2_000_000,
-    }));
-
-    // 10 分钟后进入一局游戏（例如英雄联盟对局）
-    const t10 = t0 + 10 * 60_000;
-    const enterGame = applyGameState(state, devices, settings, {
-      deviceId: 'pc-1',
-      inGame: true,
-      gameName: 'League of Legends',
-      nowMs: t10,
-    });
-    state = enterGame.state;
-    devices = enterGame.devices;
-    assert.equal(state.inGame, true);
-    assert.equal(state.gameName, 'League of Legends');
-
-    // 20 分钟用眼时间到（仍在对局中）-> 应暂缓提醒，不打扰！
-    const t20 = t0 + 20 * 60_000;
-    const midGameTick = tickState(state, devices, settings, t20);
-    state = midGameTick.state;
-    devices = midGameTick.devices;
+    // 对局期间到点 -> 静默暂缓
+    const due = tickEyeState(state, settings, true, t0 + 1200_000);
+    state = due.state;
     assert.equal(state.phase, 'BREAK_DUE');
     assert.equal(state.breakDeferredByGame, true);
-    assert.equal(midGameTick.breakTriggered, false);
+    assert.equal(due.effects.restStarted, undefined);
+    assert.equal(due.effects.breakDue, undefined);
 
-    // 32 分钟对局结束退出全屏/对局进程 -> 立刻弹出局后休息提醒！
-    const t32 = t0 + 32 * 60_000;
-    const exitGame = applyGameState(state, devices, settings, {
-      deviceId: 'pc-1',
-      inGame: false,
-      gameName: null,
-      nowMs: t32,
-    });
-    assert.equal(exitGame.state.inGame, false);
-    assert.equal(exitGame.state.breakDeferredByGame, false);
-    assert.equal(exitGame.breakTriggered, true);
-    assert.equal(exitGame.afterGame, true);
+    // 对局结束 -> 立刻触发局后休息！
+    const end = onGameStateChange(state, settings, false, null, t0 + 1800_000);
+    assert.equal(end.state.phase, 'RESTING');
+    assert.equal(end.effects.restStarted, true);
+    assert.equal(end.effects.afterGame, true);
+  });
+
+  it('对端休息操作同步：PC 点击完成休息，手机端收到 UDP 包立刻同步重置', () => {
+    const t0 = 1_700_000_000_000;
+    let state = createInitialState(t0);
+    ({ state } = onLocalActive(state, settings, t0));
+    ({ state } = applyBreakAction(state, settings, 'snooze', true, t0 + 5000, 300));
+    assert.equal(state.phase, 'SNOOZED');
+
+    const synced = onPeerPacket(
+      state,
+      settings,
+      {
+        v: 2,
+        type: 'action',
+        deviceId: 'win-1',
+        deviceName: 'Windows 电脑',
+        platform: 'windows',
+        active: true,
+        phase: 'ACTIVE',
+        elapsedMs: 0,
+        inGame: false,
+        gameName: null,
+        action: 'complete_rest',
+        ts: t0 + 10_000,
+      },
+      true,
+      t0 + 10_000,
+    );
+    assert.equal(synced.state.phase, 'ACTIVE');
+    assert.equal(synced.state.accumulatedActiveMs, 0);
   });
 });
