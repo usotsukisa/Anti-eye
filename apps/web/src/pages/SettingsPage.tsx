@@ -71,6 +71,21 @@ const PRESETS: Array<{
   },
 ];
 
+const Md3Switch: React.FC<{ checked: boolean; onChange: (next: boolean) => void; label: string }> = ({
+  checked,
+  onChange,
+  label,
+}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    className={`md3-switch ${checked ? 'checked' : ''}`}
+    onClick={() => onChange(!checked)}
+  />
+);
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   themeSeed,
@@ -120,132 +135,119 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* 1. Android 专属后台常驻体检卡 */}
       {isAndroid && (
         <section className="md3-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-            <Smartphone size={18} color="var(--md-primary)" />
-            <h3 className="md3-section-title">Android 后台守护与通知栏</h3>
+          <div className="md3-card-header">
+            <div className="md3-card-title">
+              <Smartphone size={18} color="var(--md-primary)" />
+              Android 后台守护与通知栏
+            </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="md3-list-item">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Bell size={18} color={health?.notificationsGranted ? 'var(--md-primary)' : 'var(--md-error)'} />
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>
-                    常驻通知与远眺提醒：{health?.notificationsGranted ? '已开启' : '未授权'}
-                  </div>
-                  <div className="md3-muted" style={{ fontSize: 12 }}>
-                    下拉通知栏即可实时看倒计时，并直接点「立即远眺 / 暂停」
-                  </div>
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Bell size={18} color={health?.notificationsGranted ? 'var(--md-primary)' : 'var(--md-error)'} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  常驻通知与远眺提醒：{health?.notificationsGranted ? '已开启' : '未授权'}
+                </div>
+                <div className="md3-muted">
+                  下拉通知栏即可实时看倒计时，并直接点「立即远眺 / 暂停」
                 </div>
               </div>
-              {!health?.notificationsGranted && (
-                <button
-                  className="md3-btn md3-btn-tonal"
-                  style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
-                  onClick={() => getAndroidEyeGuardPlugin()?.openNotificationSettings()}
-                >
-                  去开启
-                </button>
-              )}
             </div>
+            {!health?.notificationsGranted && (
+              <button
+                className="md3-btn md3-btn-tonal"
+                style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+                onClick={() => getAndroidEyeGuardPlugin()?.openNotificationSettings()}
+              >
+                去开启
+              </button>
+            )}
+          </div>
 
-            <div className="md3-list-item">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <BatteryCharging
-                  size={18}
-                  color={health?.ignoringBatteryOptimizations ? 'var(--md-primary)' : 'var(--md-error)'}
-                />
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>
-                    电池无限制保活：{health?.ignoringBatteryOptimizations ? '已放行' : '建议开启'}
-                  </div>
-                  <div className="md3-muted" style={{ fontSize: 12 }}>
-                    防止系统切后台后清理护眼进程；同 Wi-Fi 下自动与电脑接力，出门 4G/5G 零网络耗电
-                  </div>
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BatteryCharging
+                size={18}
+                color={health?.ignoringBatteryOptimizations ? 'var(--md-primary)' : 'var(--md-error)'}
+              />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  电池无限制保活：{health?.ignoringBatteryOptimizations ? '已放行' : '建议开启'}
+                </div>
+                <div className="md3-muted">
+                  防止切后台后被系统清理；同 Wi-Fi 下自动与电脑接力，出门 4G/5G 零网络耗电
                 </div>
               </div>
-              {!health?.ignoringBatteryOptimizations && (
-                <button
-                  className="md3-btn md3-btn-filled"
-                  style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
-                  onClick={() => getAndroidEyeGuardPlugin()?.openBatterySettings()}
-                >
-                  一键放行
-                </button>
-              )}
             </div>
+            {!health?.ignoringBatteryOptimizations && (
+              <button
+                className="md3-btn md3-btn-filled"
+                style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+                onClick={() => getAndroidEyeGuardPlugin()?.openBatterySettings()}
+              >
+                一键放行
+              </button>
+            )}
           </div>
         </section>
       )}
 
       {/* 2. 零点击远眺与提醒体验 */}
       <section className="md3-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-          <Sparkles size={18} color="var(--md-primary)" />
-          <h3 className="md3-section-title">零点击远眺与提醒</h3>
+        <div className="md3-card-header">
+          <div className="md3-card-title">
+            <Sparkles size={18} color="var(--md-primary)" />
+            零点击远眺与提醒
+          </div>
         </div>
 
-        <div className="md3-list-item">
+        <div className="setting-row">
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>到点自动开始远眺（0 点击）</div>
-            <div className="md3-muted" style={{ fontSize: 12.5 }}>
+            <div className="md3-muted">
               时间一到直接进入 20 秒倒计时，无需手动点按钮；结束自动收起并轻音/双震提示
             </div>
           </div>
-          <label className="md3-switch">
-            <input
-              type="checkbox"
-              checked={settings.autoStartRest}
-              onChange={(e) => onUpdateSettings({ autoStartRest: e.target.checked })}
-            />
-            <span className="md3-switch-track">
-              <span className="md3-switch-thumb" />
-            </span>
-          </label>
+          <Md3Switch
+            label="到点自动开始远眺"
+            checked={settings.autoStartRest}
+            onChange={(next) => onUpdateSettings({ autoStartRest: next })}
+          />
         </div>
 
-        <div className="md3-list-item">
+        <div className="setting-row">
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>休息前 15 秒轻预告</div>
-            <div className="md3-muted" style={{ fontSize: 12.5 }}>
+            <div className="md3-muted">
               提前 15 秒温柔预告，正忙着打字或看视频时可一键推迟 5 分钟
             </div>
           </div>
-          <label className="md3-switch">
-            <input
-              type="checkbox"
-              checked={settings.preBreakWarnSec > 0}
-              onChange={(e) => onUpdateSettings({ preBreakWarnSec: e.target.checked ? 15 : 0 })}
-            />
-            <span className="md3-switch-track">
-              <span className="md3-switch-thumb" />
-            </span>
-          </label>
+          <Md3Switch
+            label="休息前 15 秒轻预告"
+            checked={settings.preBreakWarnSec > 0}
+            onChange={(next) => onUpdateSettings({ preBreakWarnSec: next ? 15 : 0 })}
+          />
         </div>
 
-        <div className="md3-list-item">
+        <div className="setting-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Volume2 size={18} color="var(--md-primary)" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>柔和风铃与结束震动</div>
-              <div className="md3-muted" style={{ fontSize: 12.5 }}>
+              <div className="md3-muted">
                 Windows 播放柔和风铃，Android 远眺结束轻震两下，不用盯着屏幕倒数
               </div>
             </div>
           </div>
-          <label className="md3-switch">
-            <input
-              type="checkbox"
-              checked={settings.soundEnabled}
-              onChange={(e) => onUpdateSettings({ soundEnabled: e.target.checked })}
-            />
-            <span className="md3-switch-track">
-              <span className="md3-switch-thumb" />
-            </span>
-          </label>
+          <Md3Switch
+            label="柔和风铃与结束震动"
+            checked={settings.soundEnabled}
+            onChange={(next) => onUpdateSettings({ soundEnabled: next })}
+          />
         </div>
 
-        <div className="md3-list-item">
+        <div className="setting-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {settings.reminderMode === 'strict' ? (
               <ShieldAlert size={18} color="var(--md-error)" />
@@ -254,7 +256,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             )}
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>提醒强度</div>
-              <div className="md3-muted" style={{ fontSize: 12.5 }}>
+              <div className="md3-muted">
                 {settings.reminderMode === 'strict'
                   ? '严格模式：休息期间需长按 2 秒才可紧急退出'
                   : '温和模式：允许随时推迟或提前结束'}
@@ -263,13 +265,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div className="md3-segmented">
             <button
-              className={`md3-seg-btn ${settings.reminderMode === 'gentle' ? 'active' : ''}`}
+              type="button"
+              className={settings.reminderMode === 'gentle' ? 'active' : ''}
               onClick={() => onUpdateSettings({ reminderMode: 'gentle' })}
             >
               温和
             </button>
             <button
-              className={`md3-seg-btn ${settings.reminderMode === 'strict' ? 'active' : ''}`}
+              type="button"
+              className={settings.reminderMode === 'strict' ? 'active' : ''}
               onClick={() => onUpdateSettings({ reminderMode: 'strict' })}
             >
               严格
@@ -277,14 +281,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
 
-        <div className="md3-list-item" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="setting-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Moon size={18} color="var(--md-primary)" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>夜间免打扰时段</div>
-              <div className="md3-muted" style={{ fontSize: 12.5 }}>
-                在设定时段内静默不弹提醒
-              </div>
+              <div className="md3-muted">在设定时段内静默不弹提醒</div>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -293,7 +295,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <input
                   type="time"
                   className="md3-input"
-                  style={{ width: 102, height: 34, padding: '0 8px' }}
+                  style={{ width: 106, height: 36, padding: '0 10px', fontSize: 13.5 }}
                   value={settings.dndStart}
                   onChange={(e) => onUpdateSettings({ dndStart: e.target.value })}
                 />
@@ -301,65 +303,54 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <input
                   type="time"
                   className="md3-input"
-                  style={{ width: 102, height: 34, padding: '0 8px' }}
+                  style={{ width: 106, height: 36, padding: '0 10px', fontSize: 13.5 }}
                   value={settings.dndEnd}
                   onChange={(e) => onUpdateSettings({ dndEnd: e.target.value })}
                 />
               </>
             )}
-            <label className="md3-switch">
-              <input
-                type="checkbox"
-                checked={settings.dndEnabled}
-                onChange={(e) => onUpdateSettings({ dndEnabled: e.target.checked })}
-              />
-              <span className="md3-switch-track">
-                <span className="md3-switch-thumb" />
-              </span>
-            </label>
+            <Md3Switch
+              label="夜间免打扰时段"
+              checked={settings.dndEnabled}
+              onChange={(next) => onUpdateSettings({ dndEnabled: next })}
+            />
           </div>
         </div>
       </section>
 
       {/* 3. 护眼节奏预设与自定义时长 */}
       <section className="md3-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-          <Sliders size={18} color="var(--md-primary)" />
-          <h3 className="md3-section-title">护眼节奏</h3>
+        <div className="md3-card-header">
+          <div className="md3-card-title">
+            <Sliders size={18} color="var(--md-primary)" />
+            护眼节奏
+          </div>
         </div>
 
-        <div className="md3-grid-2" style={{ marginBottom: 16 }}>
+        <div className="grid-2" style={{ marginBottom: 18 }}>
           {PRESETS.map((preset) => {
             const active = activePresetId === preset.id;
             return (
               <button
                 key={preset.id}
                 type="button"
+                className={`swatch-btn ${active ? 'active' : ''}`}
+                style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}
                 onClick={() => onUpdateSettings(preset.patch)}
-                style={{
-                  textAlign: 'left',
-                  padding: '12px 14px',
-                  borderRadius: 16,
-                  border: active ? '2px solid var(--md-primary)' : '1px solid var(--md-outline-variant)',
-                  background: active ? 'var(--md-primary-container)' : 'var(--md-surface-container)',
-                  color: active ? 'var(--md-on-primary-container)' : 'var(--md-on-surface)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 4,
-                }}
               >
                 <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                   {active && <Check size={14} />}
                   {preset.name}
                 </div>
-                <div style={{ fontSize: 12, opacity: 0.8 }}>{preset.desc}</div>
+                <div className="md3-muted" style={{ fontSize: 12 }}>
+                  {preset.desc}
+                </div>
               </button>
             );
           })}
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5, marginBottom: 6 }}>
               <span>单轮用眼时长</span>
@@ -413,93 +404,80 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* 4. Windows 桌面端专属：系统托盘省内存与游戏防打扰（移动端严格隐藏） */}
       {isDesktop && (
         <section className="md3-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-            <Laptop size={18} color="var(--md-primary)" />
-            <h3 className="md3-section-title">Windows 桌面端与游戏防打扰</h3>
+          <div className="md3-card-header">
+            <div className="md3-card-title">
+              <Laptop size={18} color="var(--md-primary)" />
+              Windows 桌面端与游戏防打扰
+            </div>
           </div>
 
-          <div className="md3-list-item">
+          <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Power size={18} color="var(--md-primary)" />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>开机静默启动到托盘</div>
-                <div className="md3-muted" style={{ fontSize: 12.5 }}>
+                <div className="md3-muted">
                   登录 Windows 后自动在右下角托盘静默守护，无需手动打开
                 </div>
               </div>
             </div>
-            <label className="md3-switch">
-              <input
-                type="checkbox"
-                checked={autoLaunch}
-                onChange={(e) => onToggleAutoLaunch(e.target.checked)}
-              />
-              <span className="md3-switch-track">
-                <span className="md3-switch-thumb" />
-              </span>
-            </label>
+            <Md3Switch
+              label="开机静默启动到托盘"
+              checked={autoLaunch}
+              onChange={onToggleAutoLaunch}
+            />
           </div>
 
-          <div className="md3-list-item">
+          <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Zap size={18} color="var(--md-primary)" />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>托盘极致省内存模式</div>
-                <div className="md3-muted" style={{ fontSize: 12.5 }}>
+                <div className="md3-muted">
                   关闭主窗口后自动销毁网页渲染进程，后台挂机仅占极低内存
                 </div>
               </div>
             </div>
-            <label className="md3-switch">
-              <input
-                type="checkbox"
-                checked={trayLowMemoryMode}
-                onChange={(e) => onToggleTrayLowMemoryMode(e.target.checked)}
-              />
-              <span className="md3-switch-track">
-                <span className="md3-switch-thumb" />
-              </span>
-            </label>
+            <Md3Switch
+              label="托盘极致省内存模式"
+              checked={trayLowMemoryMode}
+              onChange={onToggleTrayLowMemoryMode}
+            />
           </div>
 
-          <div className="md3-list-item">
+          <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Gamepad2 size={18} color="var(--md-primary)" />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>全屏 / 游戏自动防打扰</div>
-                <div className="md3-muted" style={{ fontSize: 12.5 }}>
+                <div className="md3-muted">
                   自动识别全屏游戏与常见游戏进程，局内绝不弹窗，一局结束后延迟 {settings.gameResumeDelaySec} 秒再提示
                 </div>
               </div>
             </div>
-            <label className="md3-switch">
-              <input
-                type="checkbox"
-                checked={settings.gameModeAutoDetect}
-                onChange={(e) => onUpdateSettings({ gameModeAutoDetect: e.target.checked })}
-              />
-              <span className="md3-switch-track">
-                <span className="md3-switch-thumb" />
-              </span>
-            </label>
+            <Md3Switch
+              label="全屏 / 游戏自动防打扰"
+              checked={settings.gameModeAutoDetect}
+              onChange={(next) => onUpdateSettings({ gameModeAutoDetect: next })}
+            />
           </div>
 
           {settings.gameModeAutoDetect && (
-            <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <label className="md3-muted" style={{ fontSize: 12.5 }}>
-                自定义游戏进程名（逗号分隔，不含 .exe）
-              </label>
+            <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label className="md3-muted">自定义游戏进程名（逗号分隔，不含 .exe）</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   type="text"
                   className="md3-input"
+                  style={{ height: 42 }}
                   value={gameProcessText}
                   onChange={(e) => setGameProcessText(e.target.value)}
                   placeholder="例如：cs2, valorant, genshinimpact, dota2"
                 />
                 <button
+                  type="button"
                   className="md3-btn md3-btn-tonal"
-                  style={{ height: 40, flexShrink: 0 }}
+                  style={{ height: 42, flexShrink: 0 }}
                   onClick={() => {
                     const list = gameProcessText
                       .split(/[,，\n]/)
@@ -518,10 +496,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 5. 外观与 Material You 主题 */}
       <section className="md3-card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="md3-card-header" style={{ flexWrap: 'wrap' }}>
+          <div className="md3-card-title">
             <Palette size={18} color="var(--md-primary)" />
-            <h3 className="md3-section-title">外观与主题色</h3>
+            外观与主题色
           </div>
 
           <div className="md3-segmented">
@@ -532,7 +510,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             ] as const).map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
-                className={`md3-seg-btn ${themeMode === id ? 'active' : ''}`}
+                type="button"
+                className={themeMode === id ? 'active' : ''}
                 onClick={() => onChangeThemeMode(id)}
               >
                 <Icon size={13} />
@@ -549,30 +528,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 key={p.id}
                 type="button"
+                className={`theme-pill ${selected ? 'active' : ''}`}
                 onClick={() => onChangeThemeSeed(p.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '8px 14px',
-                  borderRadius: 999,
-                  border: selected ? '2px solid var(--md-primary)' : '1px solid var(--md-outline-variant)',
-                  background: selected ? 'var(--md-primary-container)' : 'var(--md-surface-container)',
-                  color: selected ? 'var(--md-on-primary-container)' : 'var(--md-on-surface)',
-                  cursor: 'pointer',
-                  fontWeight: selected ? 700 : 500,
-                  fontSize: 13,
-                }}
               >
-                <span
-                  style={{
-                    width: 14,
-                    height: 14,
-                    borderRadius: '50%',
-                    background: p.swatch,
-                    display: 'inline-block',
-                  }}
-                />
+                <span className="swatch-circle" style={{ width: 15, height: 15, background: p.swatch }} />
                 {p.name}
               </button>
             );

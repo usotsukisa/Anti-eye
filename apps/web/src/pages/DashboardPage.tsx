@@ -43,11 +43,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* Windows 桌面端专属：游戏防打扰状态条（移动端严格隐藏） */}
       {isDesktop && state.inGame && (
         <div
-          className="md3-card"
+          className="md3-card-tertiary"
           style={{
-            padding: '12px 16px',
-            background: 'var(--md-tertiary-container)',
-            color: 'var(--md-on-tertiary-container)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -80,14 +77,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
-      {/* T-15 秒远眺前轻预告条：方便忙时顺手点推迟 */}
+      {/* T-15 秒远眺前轻预告条：忙时顺手点推迟 */}
       {showPreWarn && (
         <div
-          className="md3-card"
+          className="md3-card-primary-soft"
           style={{
-            padding: '12px 16px',
-            background: 'var(--md-primary-container)',
-            color: 'var(--md-on-primary-container)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -112,9 +106,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
-      {/* Hero 主卡片：纯净圆环 + 快捷动作 */}
-      <section className="md3-card md3-card-elevated" style={{ padding: '26px 20px 24px' }}>
-        <div className="hero-panel">
+      {/* MD3 Expressive Hero 画布 */}
+      <section className="timer-hero-card">
+        <div className="timer-hero">
           <TimerRing
             remainingMs={remainingMs}
             progress={progress}
@@ -132,93 +126,103 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           )}
 
-          {/* 核心单手拇指操作区 */}
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 10,
-              justifyContent: 'center',
-              width: '100%',
-              maxWidth: 420,
-              marginTop: 4,
-            }}
-          >
+          {/* 桌面端操作区 */}
+          <div className="hero-actions-desktop">
             {isResting ? (
-              <button
-                className="md3-btn md3-btn-filled"
-                style={{ flex: '1 1 200px' }}
-                onClick={() => onAction('complete_rest')}
-              >
+              <button className="md3-btn md3-btn-filled" onClick={() => onAction('complete_rest')}>
                 <Eye size={18} />
                 结束本轮远眺 ({formatMmSs(remainingMs)})
               </button>
             ) : (
-              <button
-                className="md3-btn md3-btn-filled"
-                style={{ flex: '1 1 180px' }}
-                onClick={() => onAction('start_rest')}
-              >
+              <button className="md3-btn md3-btn-filled" onClick={() => onAction('start_rest')}>
                 <Eye size={18} />
                 立即远眺 ({settings.shortBreakSec}s)
               </button>
             )}
 
-            <button
-              className="md3-btn md3-btn-tonal"
-              style={{ flex: '1 1 120px' }}
-              onClick={() => onAction('snooze', 300)}
-            >
+            <button className="md3-btn md3-btn-tonal" onClick={() => onAction('snooze', 300)}>
               <Clock size={17} />
-              推迟 5m
+              推迟 5 分钟
             </button>
-          </div>
 
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 8,
-              justifyContent: 'center',
-              marginTop: 2,
-            }}
-          >
             <button
               className="md3-btn md3-btn-outlined"
-              style={{ height: 38, padding: '0 16px', fontSize: 13 }}
               onClick={() => onAction(isPaused ? 'resume' : 'pause')}
             >
-              {isPaused ? <Play size={15} /> : <Pause size={15} />}
+              {isPaused ? <Play size={16} /> : <Pause size={16} />}
               {isPaused ? '恢复守护' : '暂停'}
             </button>
 
             <button
               className="md3-btn md3-btn-outlined"
-              style={{ height: 38, padding: '0 16px', fontSize: 13 }}
               onClick={() => onAction('reset')}
               title="将本轮倒计时重新归零"
             >
-              <RotateCcw size={15} />
-              重置本轮
+              <RotateCcw size={16} />
+              重置
             </button>
 
             {isDesktop && (
               <button
                 className={`md3-btn ${manualGameMode ? 'md3-btn-filled' : 'md3-btn-outlined'}`}
-                style={{ height: 38, padding: '0 16px', fontSize: 13 }}
                 onClick={() => onToggleManualGameMode(!manualGameMode)}
                 title="开启后对局期间不弹窗，结束游戏后再提醒"
               >
-                <Gamepad2 size={15} />
+                <Gamepad2 size={16} />
                 {manualGameMode ? '游戏防打扰中' : '游戏防打扰'}
               </button>
             )}
           </div>
 
+          {/* 移动端单手拇指热区 */}
+          <div className="hero-actions-mobile">
+            {isResting ? (
+              <button
+                className="md3-btn md3-btn-filled md3-btn-lg"
+                onClick={() => onAction('complete_rest')}
+              >
+                <Eye size={19} />
+                结束本轮远眺 ({formatMmSs(remainingMs)})
+              </button>
+            ) : (
+              <button
+                className="md3-btn md3-btn-filled md3-btn-lg"
+                onClick={() => onAction('start_rest')}
+              >
+                <Eye size={19} />
+                立即远眺 ({settings.shortBreakSec}s)
+              </button>
+            )}
+
+            <div className="mobile-secondary-row">
+              <button
+                className="md3-btn md3-btn-tonal md3-btn-compact"
+                onClick={() => onAction('snooze', 300)}
+              >
+                <Clock size={15} />
+                推迟 5m
+              </button>
+              <button
+                className="md3-btn md3-btn-surface md3-btn-compact"
+                onClick={() => onAction(isPaused ? 'resume' : 'pause')}
+              >
+                {isPaused ? <Play size={15} /> : <Pause size={15} />}
+                {isPaused ? '恢复' : '暂停'}
+              </button>
+              <button
+                className="md3-btn md3-btn-surface md3-btn-compact"
+                onClick={() => onAction('reset')}
+              >
+                <RotateCcw size={15} />
+                重置
+              </button>
+            </div>
+          </div>
+
           {/* 极简一行说明 */}
           <p
             className="md3-muted"
-            style={{ margin: '6px 0 0', fontSize: 12.5, textAlign: 'center', lineHeight: 1.5 }}
+            style={{ margin: 0, textAlign: 'center', maxWidth: 440 }}
           >
             {settings.autoStartRest
               ? '已开启 0 点击远眺 · 到点自动倒计时，结束轻音/轻震提醒'
