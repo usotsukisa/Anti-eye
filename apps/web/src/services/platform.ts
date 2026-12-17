@@ -22,6 +22,7 @@ export interface DesktopSnapshot {
 export interface AndroidGuardHealth {
   notificationsGranted: boolean;
   ignoringBatteryOptimizations: boolean;
+  overlayGranted: boolean;
   manufacturer: string;
 }
 
@@ -34,6 +35,7 @@ export interface AntiEyeDesktopApi {
   setManualGameMode: (enabled: boolean) => Promise<boolean>;
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   setTrayLowMemoryMode: (enabled: boolean) => Promise<boolean>;
+  testSound: () => Promise<boolean>;
   onStateUpdate: (cb: (snap: DesktopSnapshot) => void) => () => void;
   onSoundCue: (cb: (kind: DesktopSoundKind) => void) => () => void;
 }
@@ -46,6 +48,9 @@ interface CapacitorEyeGuardPlugin {
   getGuardHealth: () => Promise<AndroidGuardHealth>;
   openBatterySettings: () => Promise<void>;
   openNotificationSettings: () => Promise<void>;
+  openOverlaySettings: () => Promise<void>;
+  testSound: () => Promise<void>;
+  previewBubble: () => Promise<{ shown: boolean }>;
   addListener?: (
     event: 'stateUpdate',
     cb: (data: { state: EyeState; settings: UserSettings }) => void,

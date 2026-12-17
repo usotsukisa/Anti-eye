@@ -116,11 +116,51 @@ class EyeGuardPlugin : Plugin() {
         } else {
             true
         }
+        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else {
+            true
+        }
         call.resolve(JSObject().apply {
             put("notificationsGranted", notifOk)
             put("ignoringBatteryOptimizations", batteryOk)
+            put("overlayGranted", overlayOk)
             put("manufacturer", Build.MANUFACTURER ?: "")
         })
+    }
+
+    @PluginMethod
+    fun openOverlaySettings(call: PluginCall) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun testSound(call: PluginCall) {
+        launchService(Intent(context, EyeGuardService::class.java).setAction(EyeGuardService.ACTION_TEST_SOUND))
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun previewBubble(call: PluginCall) {
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else {
+            true
+        }
+        if (granted) {
+            launchService(Intent(context, EyeGuardService::class.java).setAction(EyeGuardService.ACTION_PREVIEW_BUBBLE))
+        }
+        call.resolve(JSObject().put("shown", granted))
     }
 
     @PluginMethod

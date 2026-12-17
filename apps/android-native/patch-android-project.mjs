@@ -18,7 +18,7 @@ if (!fs.existsSync(androidDir)) {
 
 // 1. 注入 v2.0 纯净版 Kotlin 原生守护服务与插件源码（零第三方网络/扫码库依赖！）
 fs.mkdirSync(javaPkgDir, { recursive: true });
-for (const file of ['EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
+for (const file of ['PreBreakBubbleOverlay.kt', 'EyeGuardService.kt', 'EyeGuardPlugin.kt', 'BootReceiver.kt', 'MainActivity.kt']) {
   fs.copyFileSync(path.join(__dirname, file), path.join(javaPkgDir, file));
 }
 for (const obsolete of ['MainActivity.java', 'OfflineStore.kt']) {
@@ -106,6 +106,7 @@ const requiredPermissions = [
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',
+  'android.permission.SYSTEM_ALERT_WINDOW',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 

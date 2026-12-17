@@ -20,6 +20,7 @@ import type {
   UserSettings,
 } from '@anti-eye/shared';
 import { GameStateEvent, WindowsGameDetector } from './gameDetector';
+import { NativeSoundPlayer, type SoundCueKind } from './soundPlayer';
 import { createTrayIcon } from './trayIcon';
 import { UdpPeerRelay } from './udpRelay';
 
@@ -118,6 +119,7 @@ let overlayWindows: BrowserWindow[] = [];
 let tray: Tray | null = null;
 let gameDetector: WindowsGameDetector | null = null;
 let udpRelay: UdpPeerRelay | null = null;
+let soundPlayer: NativeSoundPlayer | null = null;
 
 let isQuitting = false;
 let isDesktopActive = true;
@@ -240,14 +242,10 @@ function pushStateToWindows(): void {
   }
 }
 
-function playSoundCue(kind: 'pre_break' | 'rest_start' | 'rest_complete'): void {
-  if (!settings.soundEnabled) return;
-  const target =
-    overlayWindows.find((w) => !w.isDestroyed()) ||
-    (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
-  if (target) {
-    target.webContents.send('anti-eye:sound-cue', kind);
-  }
+function playSoundCue(kind: SoundCueKind, force = false): void {
+  if (!force && !settings.soundEnabled) return;
+  if (!force && eyeState?.inGame) return;
+  soundPlayer?.play(kind);
 }
 
 function broadcastUdp(
@@ -342,10 +340,7 @@ function showBreakOverlays(): void {
         win.show();
         win.moveTop();
         win.focus();
-        win.webContents.send('anti-eye:state-update', { state: eyeState, settings });
-        if (eyeState.phase === 'RESTING' || eyeState.phase === 'BREAK_DUE') {
-          playSoundCue('rest_start');
-        }
+        win.webContents.send('anti-eye:state-update', buildDesktopSnapshot());
       }
     });
     win.loadFile(indexHtml, { query: { mode: 'overlay' } });
@@ -376,6 +371,7 @@ function handleEngineEffects(effects: {
     : `${settings.shortBreakSec} 秒`;
 
   if (effects.preBreakWarning) {
+    playSoundCue('pre_break');
     showWindowsNotification(
       `👁 ${settings.preBreakWarnSec} 秒后开始护眼远眺`,
       settings.autoStartRest
@@ -386,6 +382,7 @@ function handleEngineEffects(effects: {
   }
 
   if (effects.restStarted) {
+    playSoundCue('rest_start');
     showBreakOverlays();
     if (effects.afterGame) {
       showWindowsNotification(
@@ -397,6 +394,7 @@ function handleEngineEffects(effects: {
   }
 
   if (effects.breakDue) {
+    playSoundCue('rest_start');
     showBreakOverlays();
     showWindowsNotification(
       effects.afterGame ? '🎮 刚打完一局游戏，该护眼休息啦！' : '👁 20-20-20 护眼时间到！',
@@ -713,8 +711,14 @@ function registerIpcHandlers(): void {
     savePrefs();
     return trayLowMemoryMode;
   });
+
+  ipcMain.handle('anti-eye:test-sound', () => {
+    playSoundCue('rest_start', true);
+    return true;
+  });
 }
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.setAppUserModelId('com.antieye.desktop');
 
 const gotLock = app.requestSingleInstanceLock();
@@ -725,6 +729,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     shared = await dynamicImport<SharedEngineModule>('@anti-eye/shared');
+    soundPlayer = new NativeSoundPlayer(path.join(app.getPath('userData'), 'sounds'));
     loadPrefs();
     eyeState = shared.onLocalActive(shared.createInitialState(Date.now()), settings, Date.now()).state;
 

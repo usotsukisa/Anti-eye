@@ -11,6 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -69,6 +73,8 @@ class EyeGuardService : Service() {
         const val ACTION_START = "com.antieye.app.ACTION_START"
         const val ACTION_UI_ACTION = "com.antieye.app.ACTION_UI_ACTION"
         const val ACTION_UI_SETTINGS = "com.antieye.app.ACTION_UI_SETTINGS"
+        const val ACTION_TEST_SOUND = "com.antieye.app.ACTION_TEST_SOUND"
+        const val ACTION_PREVIEW_BUBBLE = "com.antieye.app.ACTION_PREVIEW_BUBBLE"
         const val ACTION_NOTIF_START_REST = "com.antieye.app.ACTION_NOTIF_START_REST"
         const val ACTION_NOTIF_COMPLETE_REST = "com.antieye.app.ACTION_NOTIF_COMPLETE_REST"
         const val ACTION_NOTIF_TOGGLE_PAUSE = "com.antieye.app.ACTION_NOTIF_TOGGLE_PAUSE"
@@ -307,6 +313,11 @@ class EyeGuardService : Service() {
     private var lastBeaconSentMs = 0L
     private var lastPersistMs = 0L
 
+    // 悬浮气泡（15 秒轻预告 & 远眺倒计时灵动胶囊）
+    private var bubbleOverlay: PreBreakBubbleOverlay? = null
+    private var bubbleDismissedForCycle = false
+    private var previewBubbleEndsAtMs = 0L
+
     // UDP 局域网零配置接力（仅 Wi-Fi 运行）
     @Volatile
     private var isOnWifi = false
@@ -340,6 +351,7 @@ class EyeGuardService : Service() {
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    bubbleOverlay?.dismiss()
                     synchronized(stateLock) { onLocalIdleLocked(now) }
                     updateMulticastLock()
                     persistAndBroadcast(forceNotif = true)
@@ -384,6 +396,9 @@ class EyeGuardService : Service() {
                     notifNeeded = true
                     stateChanged = true
                 }
+
+                // 实时刷新悬浮气泡倒计时（15 秒预告 / 远眺中 / 预览气泡）
+                syncBubbleOverlayLocked(now)
 
                 // 每 15 秒刷新一次通知文案（Chronometer 自身每秒实时跳动），状态变化时立刻刷新
                 if (notifNeeded || state.phase != lastNotifPhase || (now - lastNotifUpdateMs) >= 15_000L) {
@@ -445,6 +460,17 @@ class EyeGuardService : Service() {
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
 
         startForegroundSafely(buildGuardNotification())
+        bubbleOverlay = PreBreakBubbleOverlay(
+            context = this,
+            onSnooze = {
+                previewBubbleEndsAtMs = 0L
+                handleAction("snooze", 300, broadcastUdp = true)
+            },
+            onDismissByUser = {
+                previewBubbleEndsAtMs = 0L
+                synchronized(stateLock) { bubbleDismissedForCycle = true }
+            }
+        )
         registerWifiMonitor()
 
         mainHandler.removeCallbacks(tickRunnable)
@@ -494,6 +520,17 @@ class EyeGuardService : Service() {
                     }
                 }
             }
+            ACTION_TEST_SOUND -> {
+                playChimeAsync("rest_start", force = true)
+            }
+            ACTION_PREVIEW_BUBBLE -> {
+                synchronized(stateLock) {
+                    bubbleDismissedForCycle = false
+                    previewBubbleEndsAtMs = now + 8_000L
+                    syncBubbleOverlayLocked(now)
+                }
+                playChimeAsync("pre_break", force = true)
+            }
             else -> {
                 // ACTION_START 或系统重启拉起：保持当前状态，只推送快照
                 broadcastSnapshotToUi()
@@ -511,6 +548,7 @@ class EyeGuardService : Service() {
     override fun onDestroy() {
         runningInstance = null
         mainHandler.removeCallbacksAndMessages(null)
+        bubbleOverlay?.dismiss()
         unregisterWifiMonitor()
         stopUdpRelay()
         releaseMulticastLock()
@@ -585,7 +623,10 @@ class EyeGuardService : Service() {
                     state.activeSegmentStartMs = null
                 }
                 state.updatedAtMs = now
+                bubbleDismissedForCycle = false
+                bubbleOverlay?.dismiss()
                 cancelPreWarnAndBreakNotifs()
+                playChimeAsync("rest_complete")
                 vibrateRestComplete()
             }
             return
@@ -622,7 +663,14 @@ class EyeGuardService : Service() {
                 if (remainingMs <= settings.preBreakWarnSec * 1000L) {
                     state.preBreakWarned = true
                     state.updatedAtMs = now
-                    firePreWarnNotification(max(1, ((remainingMs + 999L) / 1000L).toInt()))
+                    bubbleDismissedForCycle = false
+                    val secLeft = max(1, ((remainingMs + 999L) / 1000L).toInt())
+                    playChimeAsync("pre_break")
+                    // 优先以悬浮气泡形式显示；未授权悬浮窗权限时自动回退为通知栏预告
+                    val shownBubble = screenInteractive && (bubbleOverlay?.showOrUpdate("warn", secLeft) == true)
+                    if (!shownBubble) {
+                        firePreWarnNotification(secLeft)
+                    }
                 }
             }
         }
@@ -643,11 +691,18 @@ class EyeGuardService : Service() {
             val durSec = if (isLong) settings.longBreakSec else settings.shortBreakSec
             state.phase = "RESTING"
             state.restEndsAtMs = now + durSec * 1000L
+            bubbleDismissedForCycle = false
+            playChimeAsync("rest_start")
             vibrateRestStart()
-            fireAutoRestStartedNotification(durSec, isLong)
+            val shownBubble = screenInteractive && (bubbleOverlay?.showOrUpdate("resting", durSec) == true)
+            if (!shownBubble) {
+                fireAutoRestStartedNotification(durSec, isLong)
+            }
             sendUdpPacketAsync("action", action = "start_rest")
         } else {
             state.phase = "BREAK_DUE"
+            bubbleOverlay?.dismiss()
+            playChimeAsync("rest_start")
             vibrateRestStart()
             fireBreakDueNotification(isLong)
         }
@@ -667,6 +722,7 @@ class EyeGuardService : Service() {
                     state.restEndsAtMs = now + durSec * 1000L
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    bubbleDismissedForCycle = false
                     cancelPreWarnAndBreakNotifs()
                 }
                 "complete_rest" -> {
@@ -676,6 +732,8 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    bubbleDismissedForCycle = false
+                    bubbleOverlay?.dismiss()
                     if (screenInteractive) {
                         state.phase = "ACTIVE"
                         state.activeSegmentStartMs = now
@@ -693,6 +751,8 @@ class EyeGuardService : Service() {
                     state.restEndsAtMs = null
                     state.snoozeUntilMs = now + sec * 1000L
                     state.preBreakWarned = false
+                    bubbleDismissedForCycle = false
+                    bubbleOverlay?.dismiss()
                     cancelPreWarnAndBreakNotifs()
                 }
                 "skip", "reset" -> {
@@ -701,6 +761,8 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    bubbleDismissedForCycle = false
+                    bubbleOverlay?.dismiss()
                     if (action == "reset") state.cycleCount = 0
                     if (screenInteractive) {
                         state.phase = "ACTIVE"
@@ -721,6 +783,7 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.phase = "PAUSED"
+                    bubbleOverlay?.dismiss()
                     cancelPreWarnAndBreakNotifs()
                 }
                 "resume" -> {
@@ -1242,6 +1305,128 @@ class EyeGuardService : Service() {
             nm.cancel(id)
         } catch (_: Exception) {
         }
+    }
+
+    private fun syncBubbleOverlayLocked(now: Long) {
+        val overlay = bubbleOverlay ?: return
+        if (!screenInteractive) {
+            if (overlay.isShowing()) overlay.dismiss()
+            return
+        }
+
+        // 设置页预览气泡（8 秒后自动消失）
+        if (previewBubbleEndsAtMs > now) {
+            val sec = max(1, ((previewBubbleEndsAtMs - now + 999L) / 1000L).toInt())
+            overlay.showOrUpdate("preview", sec)
+            return
+        } else if (previewBubbleEndsAtMs > 0L) {
+            previewBubbleEndsAtMs = 0L
+            if (overlay.isShowing()) overlay.dismiss()
+        }
+
+        if (bubbleDismissedForCycle) {
+            if (overlay.isShowing()) overlay.dismiss()
+            return
+        }
+
+        when {
+            state.phase == "ACTIVE" && state.preBreakWarned && settings.preBreakWarnSec > 0 -> {
+                val nextAt = state.nextBreakAtMs(settings, now) ?: now
+                val sec = max(1, ((nextAt - now + 999L) / 1000L).toInt())
+                overlay.showOrUpdate("warn", sec)
+            }
+            state.phase == "RESTING" && settings.autoStartRest -> {
+                val ends = state.restEndsAtMs ?: now
+                val sec = max(1, ((ends - now + 999L) / 1000L).toInt())
+                overlay.showOrUpdate("resting", sec)
+            }
+            else -> {
+                if (overlay.isShowing()) overlay.dismiss()
+            }
+        }
+    }
+
+    /**
+     * 原生 AudioTrack 合成柔和风铃提示音（零外部音频文件，熄屏/切后台均稳定发声）
+     */
+    private fun playChimeAsync(kind: String, force: Boolean = false) {
+        if (!force && !settings.soundEnabled) return
+        Thread {
+            try {
+                if (!force) {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return@Thread
+                }
+
+                val sampleRate = 22050
+                data class Note(val freq: Double, val startSec: Double, val durSec: Double, val amp: Double)
+
+                val notes = when (kind) {
+                    "pre_break" -> listOf(Note(783.99, 0.0, 0.52, 0.36))
+                    "rest_complete" -> listOf(
+                        Note(659.25, 0.0, 0.60, 0.36),
+                        Note(880.0, 0.16, 0.80, 0.38),
+                    )
+                    else -> listOf(
+                        Note(523.25, 0.0, 0.70, 0.36),
+                        Note(659.25, 0.14, 0.75, 0.36),
+                        Note(783.99, 0.28, 0.90, 0.38),
+                    )
+                }
+
+                val totalSec = notes.maxOf { it.startSec + it.durSec } + 0.05
+                val numSamples = (sampleRate * totalSec).toInt()
+                val pcm = ShortArray(numSamples)
+
+                for (i in 0 until numSamples) {
+                    val t = i.toDouble() / sampleRate
+                    var v = 0.0
+                    for (n in notes) {
+                        val dt = t - n.startSec
+                        if (dt < 0.0 || dt > n.durSec) continue
+                        val attack = min(1.0, dt / 0.025)
+                        val decay = kotlin.math.exp(-dt * (4.2 / n.durSec))
+                        val env = attack * decay
+                        val fund = kotlin.math.sin(2.0 * Math.PI * n.freq * dt)
+                        val over = 0.22 * kotlin.math.sin(4.0 * Math.PI * n.freq * dt) * kotlin.math.exp(-dt * 7.0)
+                        v += n.amp * env * (fund + over)
+                    }
+                    val clamped = v.coerceIn(-0.95, 0.95)
+                    pcm[i] = (clamped * 32767.0).toInt().toShort()
+                }
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep((totalSec * 1000.0).toLong() + 80L)
+                try {
+                    track.stop()
+                } catch (_: Exception) {
+                }
+                track.release()
+            } catch (_: Exception) {
+            }
+        }.apply {
+            name = "AntiEye-Chime"
+            isDaemon = true
+        }.start()
     }
 
     private fun vibrateRestStart() {

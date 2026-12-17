@@ -5,6 +5,7 @@ import {
   Check,
   Gamepad2,
   Laptop,
+  MessageCircle,
   Moon,
   Palette,
   Power,
@@ -18,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { UserSettings } from '@anti-eye/shared';
+import { playChime } from '../services/audio';
 import {
   getAndroidEyeGuardPlugin,
   isCapacitorNative,
@@ -130,6 +132,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       p.patch.shortBreakSec === settings.shortBreakSec,
   )?.id;
 
+  const handleTestSound = () => {
+    if (window.antiEyeDesktop?.testSound) {
+      window.antiEyeDesktop.testSound().catch(() => {});
+      return;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin?.testSound) {
+      Promise.resolve(androidPlugin.testSound()).catch(() => {});
+      return;
+    }
+    playChime('break_due');
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* 1. Android 专属后台常驻体检卡 */}
@@ -159,6 +174,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="md3-btn md3-btn-tonal"
                 style={{ height: 36, padding: '0 14px', fontSize: 13 }}
                 onClick={() => getAndroidEyeGuardPlugin()?.openNotificationSettings()}
+              >
+                去开启
+              </button>
+            )}
+          </div>
+
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <MessageCircle
+                size={18}
+                color={health?.overlayGranted ? 'var(--md-primary)' : 'var(--md-error)'}
+              />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  15 秒预告悬浮气泡：{health?.overlayGranted ? '已开启' : '需授权悬浮窗'}
+                </div>
+                <div className="md3-muted">
+                  休息前 15 秒在屏幕顶部弹出可拖拽小气泡，刷视频/聊天时可一键推迟 5 分钟
+                </div>
+              </div>
+            </div>
+            {health?.overlayGranted ? (
+              <button
+                type="button"
+                className="md3-btn md3-btn-tonal"
+                style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+                onClick={() => getAndroidEyeGuardPlugin()?.previewBubble()}
+              >
+                预览气泡
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="md3-btn md3-btn-filled"
+                style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+                onClick={() => getAndroidEyeGuardPlugin()?.openOverlaySettings()}
               >
                 去开启
               </button>
@@ -220,7 +271,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>休息前 15 秒轻预告</div>
             <div className="md3-muted">
-              提前 15 秒温柔预告，正忙着打字或看视频时可一键推迟 5 分钟
+              {isAndroid
+                ? '提前 15 秒以悬浮气泡形式温柔预告（需上方开启悬浮窗），正忙时可一键推迟 5 分钟'
+                : '提前 15 秒温柔预告并轻铃提示，正忙着打字或看视频时可顺手推迟'}
             </div>
           </div>
           <Md3Switch
@@ -236,15 +289,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>柔和风铃与结束震动</div>
               <div className="md3-muted">
-                Windows 播放柔和风铃，Android 远眺结束轻震两下，不用盯着屏幕倒数
+                开始远眺播放风铃，结束时双音回响 + 手机轻震两下，不用盯着屏幕倒数
               </div>
             </div>
           </div>
-          <Md3Switch
-            label="柔和风铃与结束震动"
-            checked={settings.soundEnabled}
-            onChange={(next) => onUpdateSettings({ soundEnabled: next })}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              className="md3-btn md3-btn-tonal"
+              style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+              onClick={handleTestSound}
+            >
+              试听
+            </button>
+            <Md3Switch
+              label="柔和风铃与结束震动"
+              checked={settings.soundEnabled}
+              onChange={(next) => onUpdateSettings({ soundEnabled: next })}
+            />
+          </div>
         </div>
 
         <div className="setting-row">

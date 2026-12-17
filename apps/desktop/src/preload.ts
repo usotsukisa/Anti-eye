@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   setAutoLaunch: (enabled: boolean) => ipcRenderer.invoke('anti-eye:set-auto-launch', enabled),
   setTrayLowMemoryMode: (enabled: boolean) =>
     ipcRenderer.invoke('anti-eye:set-tray-low-memory', enabled),
+  testSound: () => ipcRenderer.invoke('anti-eye:test-sound'),
   onStateUpdate: (cb: (payload: { state: unknown; settings: unknown }) => void) => {
     const listener = (_e: unknown, payload: { state: unknown; settings: unknown }) => cb(payload);
     ipcRenderer.on('anti-eye:state-update', listener);
