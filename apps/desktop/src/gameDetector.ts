@@ -23,6 +23,7 @@ const IGNORED_SHELL_PROCS = new Set([
   'applicationframehost',
   'taskmgr',
   'anti-eye',
+  'farlook',
   'electron',
 ]);
 

@@ -1,4 +1,4 @@
-# Anti-Eye v2.0 纯净版
+# 远眺 · FarLook (v2.1)
 
 极简、零配置、零后端的 **Windows + Android** 跨平台护眼提醒工具，采用 **Material Design 3 (Material You)** 设计语言。
 

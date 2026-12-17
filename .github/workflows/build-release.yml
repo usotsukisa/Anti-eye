@@ -23,8 +23,8 @@ jobs:
         run: npm run package:win --workspace=@anti-eye/desktop
       - uses: actions/upload-artifact@v4
         with:
-          name: Anti-Eye-Windows-Setup
-          path: apps/desktop/release/Anti-Eye-Setup-*.exe
+          name: FarLook-Windows-Setup
+          path: apps/desktop/release/FarLook-Setup-*.exe
 
   build-android-apk:
     runs-on: ubuntu-latest
@@ -48,10 +48,10 @@ jobs:
           cd apps/web
           npx cap add android
           npx cap sync android
-      - name: Inject native Kotlin EyeGuard v2.0 & fixed Release signing
+      - name: Inject native Kotlin EyeGuard v2.1 & fixed Release signing
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-          ANDROID_VERSION_NAME: 2.0.${{ github.run_number }}
+          ANDROID_VERSION_NAME: 2.1.${{ github.run_number }}
         run: node apps/android-native/patch-android-project.mjs
       - name: Decode fixed Android Release Keystore
         env:
@@ -76,7 +76,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Anti-Eye-Android-APK
+          name: FarLook-Android-APK
           path: |
             apps/web/android/app/build/outputs/apk/release/*.apk
             apps/web/android/app/build/outputs/apk/debug/*.apk

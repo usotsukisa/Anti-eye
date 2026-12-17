@@ -1,9 +1,9 @@
 {
   "name": "@anti-eye/desktop",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
-  "author": "Anti-Eye",
-  "description": "Anti-Eye v2.0 — 极简无服务器 Windows 护眼助手（MD3 + 游戏防打扰 + 局域网无感接力）",
+  "author": "FarLook",
+  "description": "远眺 · FarLook — 极简无服务器 Windows 护眼助手（MD3 + 游戏防打扰 + 局域网无感接力）",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -21,7 +21,7 @@
   },
   "build": {
     "appId": "com.antieye.desktop",
-    "productName": "Anti-Eye",
+    "productName": "FarLook",
     "electronVersion": "35.7.5",
     "directories": {
       "output": "release"
@@ -53,11 +53,11 @@
       "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Anti-Eye",
+      "shortcutName": "远眺",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "runAfterFinish": true,
-      "artifactName": "Anti-Eye-Setup-${version}.exe"
+      "artifactName": "FarLook-Setup-${version}.exe"
     }
   }
 }

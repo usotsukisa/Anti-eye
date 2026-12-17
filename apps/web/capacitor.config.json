@@ -1,6 +1,6 @@
 {
   "appId": "com.antieye.app",
-  "appName": "Anti-Eye",
+  "appName": "远眺",
   "webDir": "dist",
   "server": {
     "androidScheme": "http",

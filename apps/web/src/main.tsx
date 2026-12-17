@@ -58,7 +58,7 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
             textAlign: 'center',
           }}
         >
-          <h2 style={{ margin: 0 }}>Anti-Eye 界面加载遇到一点小问题</h2>
+          <h2 style={{ margin: 0 }}>远眺 · FarLook 界面加载遇到一点小问题</h2>
           <p style={{ margin: 0, fontSize: 13, color: '#414942', maxWidth: 360, wordBreak: 'break-word' }}>
             {String(this.state.error?.message || this.state.error)}
           </p>

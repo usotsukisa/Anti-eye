@@ -325,7 +325,7 @@ function showBreakOverlays(): void {
       fullscreenable: isStrict,
       focusable: true,
       show: false,
-      title: 'Anti-Eye · 护眼远眺',
+      title: '远眺 · 护眼休息',
       icon: loadAppIcon(),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
@@ -424,8 +424,8 @@ function updateTrayVisual(): void {
 
   tray.setToolTip(
     eyeState.inGame
-      ? `Anti-Eye · 🎮 游戏防打扰中（局后提醒）${memTag}`
-      : `Anti-Eye · ${label} · ${remainText}${memTag}`,
+      ? `远眺 · 🎮 游戏防打扰中（局后提醒）${memTag}`
+      : `远眺 · ${label} · ${remainText}${memTag}`,
   );
 
   if (iconPhase !== currentTrayPhase) {
@@ -454,7 +454,7 @@ function createMainWindow(): void {
     height: 700,
     minWidth: 420,
     minHeight: 600,
-    title: 'Anti-Eye · 护眼助手',
+    title: '远眺 · FarLook',
     icon: loadAppIcon(),
     autoHideMenuBar: true,
     backgroundColor: '#F6FBF4',
@@ -504,13 +504,13 @@ function openOrFocusMainWindow(): void {
 
 function createTray(): void {
   tray = new Tray(createTrayIcon('ACTIVE'));
-  tray.setToolTip('Anti-Eye · 护眼助手');
+  tray.setToolTip('远眺 · FarLook');
 
   const rebuildMenu = (statusLine = '护眼守护运行中') => {
     const menu = Menu.buildFromTemplate([
       { label: statusLine, enabled: false },
       { type: 'separator' },
-      { label: '打开 Anti-Eye 主界面', click: () => openOrFocusMainWindow() },
+      { label: '打开 远眺 主界面', click: () => openOrFocusMainWindow() },
       { label: '立即远眺休息', click: () => executeAction('start_rest') },
       { label: '推迟 5 分钟', click: () => executeAction('snooze', 300) },
       {
@@ -529,7 +529,7 @@ function createTray(): void {
       },
       { type: 'separator' },
       {
-        label: '退出 Anti-Eye',
+        label: '退出 远眺',
         click: () => {
           isQuitting = true;
           app.quit();

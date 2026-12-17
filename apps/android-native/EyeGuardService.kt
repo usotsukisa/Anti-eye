@@ -1145,7 +1145,7 @@ class EyeGuardService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        var title = "Anti-Eye 护眼守护中"
+        var title = "远眺 · 护眼守护中"
         var body = "亮屏自动计时 · 息屏自动休眠"
         var targetLocalMs: Long? = null
         var phaseSnapshot = "IDLE"
@@ -1184,7 +1184,7 @@ class EyeGuardService : Service() {
                     body = "点击下方「恢复守护」继续计时"
                 }
                 else -> {
-                    title = "Anti-Eye 待机守护中"
+                    title = "远眺 · 待机守护中"
                     body = "亮屏后自动继续护眼计时$peerTag"
                 }
             }

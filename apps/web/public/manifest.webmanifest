@@ -1,6 +1,6 @@
 {
-  "name": "Anti-Eye 跨端护眼助手",
-  "short_name": "Anti-Eye",
+  "name": "远眺 · FarLook",
+  "short_name": "远眺",
   "description": "Windows 与 Android 无缝接力的 Material Design 3 科学护眼工具",
   "start_url": "/",
   "display": "standalone",

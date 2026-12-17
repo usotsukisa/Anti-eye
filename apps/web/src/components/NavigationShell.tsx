@@ -18,7 +18,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
 ];
 
 const TAB_TITLES: Record<NavTab, string> = {
-  dashboard: 'Anti-Eye',
+  dashboard: '远眺 · FarLook',
   settings: '偏好设置',
 };
 
@@ -35,7 +35,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
     <div className="md3-shell">
       {/* Desktop: Material Design 3 NavigationRail */}
       <aside className="md3-rail" aria-label="主导航">
-        <div className="md3-rail-brand" title="Anti-Eye 2.0">
+        <div className="md3-rail-brand" title="远眺 · FarLook">
           <Eye size={24} />
         </div>
 
