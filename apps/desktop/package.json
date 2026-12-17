@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "electron .",
-    "package:win": "electron-builder --win portable --x64"
+    "package:win": "electron-builder --win nsis --x64",
+    "package:win:portable": "electron-builder --win portable --x64"
   },
   "dependencies": {
     "@anti-eye/shared": "*"
@@ -41,11 +42,22 @@
       "icon": "build/icon.ico",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": ["x64"]
         }
-      ],
-      "artifactName": "Anti-Eye-${version}-Windows-Portable.exe"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Anti-Eye",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "artifactName": "Anti-Eye-Setup-${version}.exe"
     }
   }
 }
