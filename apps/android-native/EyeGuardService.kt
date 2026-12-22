@@ -312,19 +312,22 @@ class EyeGuardService : Service() {
     private var lastNotifPhase = ""
     private var lastBeaconSentMs = 0L
     private var lastPersistMs = 0L
+    private var lastRestCompletedAtMs = 0L
 
     // 悬浮气泡（15 秒轻预告 & 远眺倒计时灵动胶囊）
     private var bubbleOverlay: PreBreakBubbleOverlay? = null
     private var bubbleDismissedForCycle = false
     private var previewBubbleEndsAtMs = 0L
 
-    // UDP 局域网零配置接力（仅 Wi-Fi 运行）
+    // UDP 局域网零配置接力（仅 Wi-Fi 运行，记住对端 IP 后单播+广播双发）
     @Volatile
     private var isOnWifi = false
     @Volatile
     private var udpRunning = false
     @Volatile
     private var udpSocket: DatagramSocket? = null
+    @Volatile
+    private var lastPeerIp: InetAddress? = null
     private var udpThread: Thread? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -405,8 +408,8 @@ class EyeGuardService : Service() {
                     notifNeeded = true
                 }
 
-                // Wi-Fi 亮屏状态下每 10 秒发送一次 UDP 心跳包
-                if (isOnWifi && screenInteractive && (now - lastBeaconSentMs) >= 10_000L) {
+                // Wi-Fi 活跃/休息/推迟状态下每 4 秒发送一次 UDP 心跳包，确保与电脑始终同步在同一秒
+                if (isOnWifi && (screenInteractive || state.phase == "RESTING" || state.phase == "SNOOZED") && (now - lastBeaconSentMs) >= 4_000L) {
                     sendBeacon = true
                     lastBeaconSentMs = now
                 }
@@ -623,11 +626,15 @@ class EyeGuardService : Service() {
                     state.activeSegmentStartMs = null
                 }
                 state.updatedAtMs = now
+                lastRestCompletedAtMs = now
                 bubbleDismissedForCycle = false
                 bubbleOverlay?.dismiss()
                 cancelPreWarnAndBreakNotifs()
-                playChimeAsync("rest_complete")
-                vibrateRestComplete()
+                if (screenInteractive) {
+                    playChimeAsync("rest_complete")
+                    vibrateRestComplete()
+                }
+                sendUdpPacketAsync("action", action = "complete_rest")
             }
             return
         }
@@ -732,6 +739,7 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    lastRestCompletedAtMs = now
                     bubbleDismissedForCycle = false
                     bubbleOverlay?.dismiss()
                     if (screenInteractive) {
@@ -918,7 +926,7 @@ class EyeGuardService : Service() {
                     val packet = DatagramPacket(buf, buf.size)
                     sock.receive(packet)
                     val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                    handleIncomingUdp(text)
+                    handleIncomingUdp(text, packet.address)
                 }
             } catch (_: Exception) {
                 // 静默退出（Wi-Fi 断开或服务停止）
@@ -950,18 +958,24 @@ class EyeGuardService : Service() {
         releaseMulticastLock()
     }
 
-    private fun handleIncomingUdp(raw: String) {
+    private fun handleIncomingUdp(raw: String, senderAddress: InetAddress?) {
         try {
             val pkt = JSONObject(raw)
             if (pkt.optInt("v", 0) != 2) return
             val remoteId = pkt.optString("deviceId", "")
             if (remoteId.isBlank() || remoteId == deviceId) return
+            if (senderAddress is Inet4Address && !senderAddress.isLoopbackAddress) {
+                lastPeerIp = senderAddress
+            }
 
             val type = pkt.optString("type", "")
             val remoteName = pkt.optString("deviceName", "电脑端")
             val remotePlatform = pkt.optString("platform", "windows")
             val remoteActive = pkt.optBoolean("active", false)
+            val remotePhase = pkt.optString("phase", "ACTIVE")
             val remoteElapsed = pkt.optLong("elapsedMs", 0L).coerceAtLeast(0L)
+            val remoteRestRemain = pkt.optLong("restRemainingMs", 0L).coerceAtLeast(0L)
+            val remoteSnoozeRemain = pkt.optLong("snoozeRemainingMs", 0L).coerceAtLeast(0L)
             val remoteInGame = pkt.optBoolean("inGame", false)
             val remoteGameName = if (pkt.isNull("gameName")) null else pkt.optString("gameName").takeIf { it.isNotBlank() }
             val now = System.currentTimeMillis()
@@ -970,7 +984,13 @@ class EyeGuardService : Service() {
                 val action = pkt.optString("action", "")
                 val snooze = if (pkt.has("snoozeSec")) pkt.optInt("snoozeSec", 300) else null
                 if (action.isNotBlank()) {
-                    mainHandler.post { handleAction(action, snooze, broadcastUdp = false) }
+                    // 防止重复 start_rest 打架或刚结束休息又被拉回休息
+                    val skipDup = synchronized(stateLock) {
+                        action == "start_rest" && (state.phase == "RESTING" || (now - lastRestCompletedAtMs) < 6_000L)
+                    }
+                    if (!skipDup) {
+                        mainHandler.post { handleAction(action, snooze, broadcastUdp = false) }
+                    }
                 }
                 return
             }
@@ -1000,18 +1020,38 @@ class EyeGuardService : Service() {
                         }
                     }
                 } else if (type == "beacon" || type == "idle") {
-                    // 无感接力：对端用眼时长更长时自动接过累计值（前提：当前不在休息/暂停/推迟中）
-                    val maxAllowed = settings.workDurationSec * 1000L
-                    val cappedRemote = min(remoteElapsed, maxAllowed)
-                    if (state.phase == "ACTIVE" || state.phase == "IDLE") {
+                    // 心跳兜底同步：对端正在远眺或推迟时立刻同步，避免双端错峰打架
+                    if (remotePhase == "RESTING" && remoteRestRemain > 2_000L && state.phase != "RESTING" && state.phase != "PAUSED" && (now - lastRestCompletedAtMs) >= 6_000L) {
+                        state.phase = "RESTING"
+                        state.accumulatedActiveMs = 0L
+                        state.activeSegmentStartMs = null
+                        state.snoozeUntilMs = null
+                        state.restEndsAtMs = now + remoteRestRemain
+                        state.preBreakWarned = false
+                        state.handoffNotice = "已与 $remoteName 同步远眺"
+                        state.updatedAtMs = now
+                        changed = true
+                    } else if (remotePhase == "SNOOZED" && remoteSnoozeRemain > 5_000L && state.phase != "SNOOZED" && state.phase != "PAUSED") {
+                        state.phase = "SNOOZED"
+                        state.activeSegmentStartMs = null
+                        state.restEndsAtMs = null
+                        state.snoozeUntilMs = now + remoteSnoozeRemain
+                        state.preBreakWarned = false
+                        state.handoffNotice = "已与 $remoteName 同步推迟"
+                        state.updatedAtMs = now
+                        changed = true
+                    } else if (state.phase == "ACTIVE" || state.phase == "IDLE") {
+                        // 2 秒精准收敛：对端用眼时长领先 >= 2 秒即立刻对齐
+                        val maxAllowed = settings.workDurationSec * 1000L
+                        val cappedRemote = min(remoteElapsed, maxAllowed - 2_000L).coerceAtLeast(0L)
                         val localEff = state.effectiveActiveMs(now)
-                        if (cappedRemote > localEff + 5_000L) {
+                        if (cappedRemote > localEff + 2_000L) {
                             state.accumulatedActiveMs = cappedRemote
                             if (state.phase == "ACTIVE") {
                                 state.activeSegmentStartMs = now
                             }
                             state.lastActiveAtMs = now
-                            state.handoffNotice = "已接力 $remoteName 用眼时长"
+                            state.handoffNotice = "已与 $remoteName 同步计时"
                             state.updatedAtMs = now
                             changed = true
                         }
@@ -1039,6 +1079,12 @@ class EyeGuardService : Service() {
                 put("active", screenInteractive && state.phase == "ACTIVE")
                 put("phase", state.phase)
                 put("elapsedMs", state.effectiveActiveMs(now))
+                if (state.phase == "RESTING" && state.restEndsAtMs != null) {
+                    put("restRemainingMs", max(0L, state.restEndsAtMs!! - now))
+                }
+                if (state.phase == "SNOOZED" && state.snoozeUntilMs != null) {
+                    put("snoozeRemainingMs", max(0L, state.snoozeUntilMs!! - now))
+                }
                 put("inGame", false)
                 put("gameName", JSONObject.NULL)
                 if (action != null) put("action", action)
@@ -1048,10 +1094,11 @@ class EyeGuardService : Service() {
             }.toString()
         }
 
-        ioExecutor.execute {
+        val sendOnce = Runnable {
             try {
                 val data = payload.toByteArray(Charsets.UTF_8)
-                val targets = getBroadcastAddresses()
+                val targets = LinkedHashSet<InetAddress>(getBroadcastAddresses())
+                lastPeerIp?.let { targets.add(it) }
                 val sock = udpSocket
                 if (sock != null && !sock.isClosed) {
                     for (addr in targets) {
@@ -1073,6 +1120,11 @@ class EyeGuardService : Service() {
                 }
             } catch (_: Exception) {
             }
+        }
+
+        ioExecutor.execute(sendOnce)
+        if (type == "action" || type == "settings") {
+            mainHandler.postDelayed({ ioExecutor.execute(sendOnce) }, 350L)
         }
     }
 

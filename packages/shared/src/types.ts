@@ -83,6 +83,8 @@ export interface UdpRelayPacket {
   active: boolean;
   phase: EyePhase;
   elapsedMs: number;
+  restRemainingMs?: number;
+  snoozeRemainingMs?: number;
   inGame: boolean;
   gameName: string | null;
   action?: BreakActionType;

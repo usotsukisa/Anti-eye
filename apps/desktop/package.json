@@ -1,6 +1,6 @@
 {
   "name": "@anti-eye/desktop",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "author": "FarLook",
   "description": "远眺 · FarLook — 极简无服务器 Windows 护眼助手（MD3 + 游戏防打扰 + 局域网无感接力）",

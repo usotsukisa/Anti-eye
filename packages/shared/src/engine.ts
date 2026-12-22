@@ -211,6 +211,7 @@ export function onLocalActive(
   const localGapMs = prev.lastActiveAtMs !== null ? Math.max(0, nowMs - prev.lastActiveAtMs) : Infinity;
   if (localGapMs < resetMs && prev.accumulatedActiveMs > 0) {
     baseElapsedMs = prev.accumulatedActiveMs;
+    handoffNotice = prev.handoffNotice;
   } else if (localGapMs >= longResetMs) {
     cycleCount = 0;
   }
@@ -302,10 +303,66 @@ export function onPeerPacket(
 
   // 对端主动执行休息/推迟/暂停/恢复 -> 本机立刻同步！
   if (packet.type === 'action' && packet.action) {
+    // 防止正在休息时重复收到 start_rest 导致倒计时被重置
+    if (packet.action === 'start_rest' && prev.phase === 'RESTING') {
+      return { state, effects: {}, changed: false };
+    }
     const actRes = applyBreakAction(state, settings, packet.action, localActive, nowMs, packet.snoozeSec);
+    // 若本机处于空闲态（比如用户正在用另一台设备），静默同步状态但不弹出本地打扰提示
+    const quietEffects = localActive ? actRes.effects : {};
     return {
       state: { ...actRes.state, peer },
-      effects: actRes.effects,
+      effects: quietEffects,
+      changed: true,
+    };
+  }
+
+  // 对端正在休息中（即使 action 丢包，通过心跳包也能立刻同步，绝不各自打架！）
+  if (
+    packet.phase === 'RESTING' &&
+    prev.phase !== 'RESTING' &&
+    prev.phase !== 'PAUSED' &&
+    typeof packet.restRemainingMs === 'number' &&
+    packet.restRemainingMs > 2_000
+  ) {
+    const restState: EyeState = {
+      ...state,
+      phase: 'RESTING',
+      accumulatedActiveMs: 0,
+      activeSegmentStartMs: null,
+      nextBreakAtMs: null,
+      snoozeUntilMs: null,
+      restEndsAtMs: nowMs + packet.restRemainingMs,
+      preBreakWarned: false,
+      handoffNotice: `已与 ${packet.deviceName} 同步远眺`,
+    };
+    return {
+      state: restState,
+      effects: localActive ? { restStarted: true } : {},
+      changed: true,
+    };
+  }
+
+  // 对端已推迟（通过心跳兜底同步）
+  if (
+    packet.phase === 'SNOOZED' &&
+    prev.phase !== 'SNOOZED' &&
+    prev.phase !== 'PAUSED' &&
+    typeof packet.snoozeRemainingMs === 'number' &&
+    packet.snoozeRemainingMs > 5_000
+  ) {
+    return {
+      state: {
+        ...state,
+        phase: 'SNOOZED',
+        activeSegmentStartMs: null,
+        restEndsAtMs: null,
+        snoozeUntilMs: nowMs + packet.snoozeRemainingMs,
+        nextBreakAtMs: nowMs + packet.snoozeRemainingMs,
+        preBreakWarned: false,
+        handoffNotice: `已与 ${packet.deviceName} 同步推迟`,
+      },
+      effects: {},
       changed: true,
     };
   }
@@ -316,18 +373,23 @@ export function onPeerPacket(
     return { state, effects: {}, changed: true };
   }
 
-  // 若本机也正在活跃，且对端累计用眼更长（比如刚从 PC 切过来），无缝同步较高进度（不双倍计时）
-  if (localActive && state.phase === 'ACTIVE' && packet.elapsedMs > 0) {
+  // 2 秒精准收敛：无论本机是 ACTIVE 还是 IDLE，只要对端进度领先 >= 2 秒就立即对齐（不双倍计时，也绝不错峰打架）
+  if ((state.phase === 'ACTIVE' || state.phase === 'IDLE') && packet.elapsedMs > 0) {
     const localElapsed = computeEffectiveActiveMs(state, nowMs);
-    if (packet.elapsedMs > localElapsed + 15_000) {
+    if (packet.elapsedMs > localElapsed + 2_000) {
       const workMs = settings.workDurationSec * 1000;
-      const clamped = Math.min(workMs - 5000, packet.elapsedMs);
+      const clamped = Math.min(workMs - 2000, packet.elapsedMs);
       state = {
         ...state,
         accumulatedActiveMs: clamped,
-        activeSegmentStartMs: nowMs,
-        nextBreakAtMs: nowMs + Math.max(5000, workMs - clamped),
-        handoffNotice: `已从 ${packet.deviceName} 无缝接力`,
+        activeSegmentStartMs: state.phase === 'ACTIVE' ? nowMs : null,
+        lastActiveAtMs: nowMs,
+        nextBreakAtMs: state.phase === 'ACTIVE' ? nowMs + Math.max(2000, workMs - clamped) : null,
+        preBreakWarned:
+          settings.preBreakWarnSec > 0 && workMs - clamped <= settings.preBreakWarnSec * 1000
+            ? state.preBreakWarned
+            : false,
+        handoffNotice: `已与 ${packet.deviceName} 同步计时`,
       };
     }
   }

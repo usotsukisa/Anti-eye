@@ -254,7 +254,7 @@ function broadcastUdp(
 ): void {
   if (!udpRelay) return;
   const now = Date.now();
-  udpRelay.broadcast({
+  const packet: UdpRelayPacket = {
     v: 2,
     type,
     deviceId,
@@ -263,11 +263,26 @@ function broadcastUdp(
     active: isDesktopActive,
     phase: eyeState.phase,
     elapsedMs: shared.computeEffectiveActiveMs(eyeState, now),
+    restRemainingMs:
+      eyeState.phase === 'RESTING' && eyeState.restEndsAtMs
+        ? Math.max(0, eyeState.restEndsAtMs - now)
+        : undefined,
+    snoozeRemainingMs:
+      eyeState.phase === 'SNOOZED' && eyeState.snoozeUntilMs
+        ? Math.max(0, eyeState.snoozeUntilMs - now)
+        : undefined,
     inGame: eyeState.inGame,
     gameName: eyeState.gameName,
     ts: now,
     ...extra,
-  });
+  };
+  udpRelay.broadcast(packet);
+  // 关键动作/设置更新 350ms 后补发一次，彻底消除 Wi-Fi UDP 偶发丢包
+  if (type === 'action' || type === 'settings') {
+    setTimeout(() => {
+      udpRelay?.broadcast(packet);
+    }, 350);
+  }
 }
 
 function showWindowsNotification(title: string, body: string, critical = false): void {
@@ -575,6 +590,9 @@ function startCoreLoops(): void {
       eyeState = tick.state;
       handleEngineEffects(tick.effects);
       pushStateToWindows();
+      if (tick.effects.restStarted) {
+        broadcastUdp('action', { action: 'start_rest' });
+      }
       if (tick.effects.restCompleted) {
         broadcastUdp('action', { action: 'complete_rest' });
       }
@@ -582,12 +600,17 @@ function startCoreLoops(): void {
     updateTrayVisual();
   }, 1000);
 
-  // 活跃时每 20 秒发一次极轻量局域网 UDP 信标（~120 字节），供同 Wi-Fi Android 无感接力
+  // 每 4 秒发一次极轻量局域网 UDP 信标（~130 字节），让电脑与手机始终锁定在同一秒、绝不打架
   beaconTimer = setInterval(() => {
-    if (isDesktopActive || eyeState.inGame) {
+    if (
+      isDesktopActive ||
+      eyeState.inGame ||
+      eyeState.phase === 'RESTING' ||
+      eyeState.phase === 'SNOOZED'
+    ) {
       broadcastUdp('beacon');
     }
-  }, 20_000);
+  }, 4_000);
 
   powerMonitor.on('lock-screen', () => {
     isScreenLocked = true;
