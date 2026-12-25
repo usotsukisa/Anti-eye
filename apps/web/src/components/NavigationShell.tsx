@@ -8,6 +8,7 @@ interface NavigationShellProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   peer: PeerInfo | null;
+  hasUpdate?: boolean;
   onQuickRest: () => void;
   children: React.ReactNode;
 }
@@ -26,6 +27,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
   activeTab,
   onSelectTab,
   peer,
+  hasUpdate = false,
   onQuickRest,
   children,
 }) => {
@@ -53,8 +55,21 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
                 className={`md3-nav-item ${active ? 'active' : ''}`}
                 onClick={() => onSelectTab(item.id)}
               >
-                <span className="md3-nav-pill">
+                <span className="md3-nav-pill" style={{ position: 'relative' }}>
                   <Icon size={20} />
+                  {item.id === 'settings' && hasUpdate && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 5,
+                        right: 14,
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: 'var(--md-error)',
+                      }}
+                    />
+                  )}
                 </span>
                 <span className="md3-nav-label">{item.label}</span>
               </button>
@@ -98,8 +113,21 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
                 className={`md3-nav-item ${active ? 'active' : ''}`}
                 onClick={() => onSelectTab(item.id)}
               >
-                <span className="md3-nav-pill">
+                <span className="md3-nav-pill" style={{ position: 'relative' }}>
                   <Icon size={21} />
+                  {item.id === 'settings' && hasUpdate && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 5,
+                        right: 14,
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: 'var(--md-error)',
+                      }}
+                    />
+                  )}
                 </span>
                 <span className="md3-nav-label">{item.label}</span>
               </button>

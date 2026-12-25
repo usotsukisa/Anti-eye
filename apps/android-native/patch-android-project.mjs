@@ -65,7 +65,7 @@ if (!gradle.includes('compileOptions')) {
 // 3.5 自动递增 versionCode 与固定正式 Release 签名配置（覆盖升级无缝保留权限）
 const rawCode = Number(process.env.ANDROID_VERSION_CODE || 1);
 const versionCode = Number.isFinite(rawCode) ? 100 + rawCode : 101;
-const versionName = (process.env.ANDROID_VERSION_NAME || '2.1.0').trim();
+const versionName = (process.env.ANDROID_VERSION_NAME || '2.2.0').trim();
 gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
 gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
 
@@ -107,6 +107,7 @@ const requiredPermissions = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',
   'android.permission.SYSTEM_ALERT_WINDOW',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 
@@ -166,6 +167,31 @@ if (fs.existsSync(customResDir)) {
     if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
   }
   copyDirRecursive(customResDir, targetResDir);
+}
+
+// 6. 确保 FileProvider 支持缓存目录内的更新 APK 安装
+const filePathsXml = path.join(targetResDir, 'xml', 'file_paths.xml');
+fs.mkdirSync(path.dirname(filePathsXml), { recursive: true });
+if (fs.existsSync(filePathsXml)) {
+  let xml = fs.readFileSync(filePathsXml, 'utf8');
+  if (!xml.includes('farlook_updates')) {
+    xml = xml.replace(
+      '</paths>',
+      '    <cache-path name="farlook_updates" path="updates/" />\n</paths>',
+    );
+    fs.writeFileSync(filePathsXml, xml, 'utf8');
+  }
+} else {
+  fs.writeFileSync(
+    filePathsXml,
+    `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="my_images" path="." />
+    <cache-path name="farlook_updates" path="updates/" />
+</paths>
+`,
+    'utf8',
+  );
 }
 
 console.log('✅ 已成功将 远眺 · FarLook 原生守护服务与 MD3 图标注入 Capacitor Android 工程！');

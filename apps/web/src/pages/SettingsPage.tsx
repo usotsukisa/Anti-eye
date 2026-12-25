@@ -3,12 +3,15 @@ import {
   BatteryCharging,
   Bell,
   Check,
+  Download,
+  ExternalLink,
   Gamepad2,
   Laptop,
   MessageCircle,
   Moon,
   Palette,
   Power,
+  RefreshCw,
   Shield,
   ShieldAlert,
   Sliders,
@@ -21,9 +24,16 @@ import {
 import type { UserSettings } from '@anti-eye/shared';
 import { playChime } from '../services/audio';
 import {
+  checkAppUpdate,
+  downloadAndInstallAppUpdate,
   getAndroidEyeGuardPlugin,
+  getAppVersion,
   isCapacitorNative,
+  openExternalUrl,
+  subscribeUpdateProgress,
   type AndroidGuardHealth,
+  type AppUpdateInfo,
+  type AppUpdateProgress,
 } from '../services/platform';
 import { MD3_PALETTES, type ThemeMode, type ThemeSeedId } from '../theme/md3';
 
@@ -34,6 +44,8 @@ interface SettingsPageProps {
   isDesktop: boolean;
   autoLaunch: boolean;
   trayLowMemoryMode: boolean;
+  initialUpdateInfo?: AppUpdateInfo | null;
+  onUpdateChecked?: (info: AppUpdateInfo) => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onChangeThemeSeed: (seed: ThemeSeedId) => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
@@ -95,6 +107,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   isDesktop,
   autoLaunch,
   trayLowMemoryMode,
+  initialUpdateInfo = null,
+  onUpdateChecked,
   onUpdateSettings,
   onChangeThemeSeed,
   onChangeThemeMode,
@@ -104,6 +118,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const isAndroid = isCapacitorNative();
   const [gameProcessText, setGameProcessText] = useState((settings.gameProcesses || []).join(', '));
   const [health, setHealth] = useState<AndroidGuardHealth | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('2.2.0');
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(initialUpdateInfo);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialUpdateInfo) setUpdateInfo(initialUpdateInfo);
+  }, [initialUpdateInfo]);
+
+  useEffect(() => {
+    getAppVersion().then((v) => setAppVersion(v)).catch(() => {});
+    return subscribeUpdateProgress((ev) => {
+      setUpdateProgress(ev);
+      if (ev.status === 'error' && ev.message) {
+        setUpdateError(ev.message);
+      }
+    });
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress(null);
+    try {
+      const info = await checkAppUpdate();
+      setUpdateInfo(info);
+      onUpdateChecked?.(info);
+      if (info.error) setUpdateError(info.error);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : '检查更新失败，请稍后重试');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.downloadUrl || !updateInfo?.assetName) return;
+    setUpdateError(null);
+    const res = await downloadAndInstallAppUpdate(updateInfo.downloadUrl, updateInfo.assetName);
+    if (!res.ok) {
+      setUpdateError(res.error || '更新启动失败，请重试或前往浏览器下载');
+      setUpdateProgress(null);
+    }
+  };
 
   useEffect(() => {
     setGameProcessText((settings.gameProcesses || []).join(', '));
@@ -600,6 +659,145 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             );
           })}
         </div>
+      </section>
+
+      {/* 6. 关于与版本更新（直连 GitHub Releases 一键更新） */}
+      <section className="md3-card">
+        <div className="md3-card-header">
+          <div className="md3-card-title">
+            <Download size={18} color="var(--md-primary)" />
+            关于与版本更新
+          </div>
+          <span className="md3-chip">v{appVersion}</span>
+        </div>
+
+        <div className="setting-row">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>
+              {updateInfo?.hasUpdate
+                ? `发现新版本 v${updateInfo.latestVersion}`
+                : updateInfo && !updateInfo.error
+                  ? '当前已是最新版本'
+                  : '远眺 · FarLook'}
+            </div>
+            <div className="md3-muted">
+              {updateInfo?.hasUpdate
+                ? isAndroid
+                  ? '下载后自动拉起系统安装器覆盖升级，权限全部保留'
+                  : '下载后自动启动一键静默覆盖安装并重启'
+                : '通过 GitHub Releases 自动检查并下载双端新版'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="md3-btn md3-btn-tonal"
+            style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+            disabled={checkingUpdate || updateProgress?.status === 'downloading' || updateProgress?.status === 'installing'}
+            onClick={handleCheckUpdate}
+          >
+            <RefreshCw size={14} />
+            {checkingUpdate ? '检查中…' : '检查更新'}
+          </button>
+        </div>
+
+        {updateInfo?.hasUpdate && (
+          <div className="md3-card-primary-soft" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                远眺 · FarLook v{updateInfo.latestVersion}
+                {updateInfo.assetSize > 0 && (
+                  <span style={{ fontWeight: 500, opacity: 0.85, marginLeft: 8, fontSize: 12.5 }}>
+                    {(updateInfo.assetSize / 1024 / 1024).toFixed(1)} MB
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <div
+                style={{
+                  marginTop: 8,
+                  fontSize: 12.5,
+                  lineHeight: 1.55,
+                  whiteSpace: 'pre-wrap',
+                  maxHeight: 120,
+                  overflowY: 'auto',
+                  opacity: 0.9,
+                }}
+              >
+                {updateInfo.releaseNotes}
+              </div>
+            )}
+
+            {updateProgress && (updateProgress.status === 'downloading' || updateProgress.status === 'installing') && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                  <span>
+                    {updateProgress.status === 'installing'
+                      ? updateProgress.message || '正在启动安装程序…'
+                      : `正在下载更新… ${updateProgress.percent}%`}
+                  </span>
+                  {updateProgress.totalBytes > 0 && (
+                    <span>
+                      {(updateProgress.downloadedBytes / 1024 / 1024).toFixed(1)} /{' '}
+                      {(updateProgress.totalBytes / 1024 / 1024).toFixed(1)} MB
+                    </span>
+                  )}
+                </div>
+                <div
+                  style={{
+                    height: 8,
+                    borderRadius: 99,
+                    background: 'color-mix(in srgb, var(--md-primary) 20%, transparent)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${updateProgress.percent}%`,
+                      height: '100%',
+                      borderRadius: 99,
+                      background: 'var(--md-primary)',
+                      transition: 'width 180ms ease',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="md3-btn md3-btn-filled"
+                style={{ height: 38, padding: '0 18px', fontSize: 13.5 }}
+                disabled={updateProgress?.status === 'downloading' || updateProgress?.status === 'installing'}
+                onClick={handleInstallUpdate}
+              >
+                <Download size={15} />
+                {updateProgress?.status === 'downloading'
+                  ? `下载中 ${updateProgress.percent}%`
+                  : updateProgress?.status === 'installing'
+                    ? '正在安装…'
+                    : '一键下载并更新'}
+              </button>
+              <button
+                type="button"
+                className="md3-btn md3-btn-text"
+                style={{ height: 38, fontSize: 13 }}
+                onClick={() => openExternalUrl(updateInfo.htmlUrl)}
+              >
+                <ExternalLink size={14} />
+                浏览器打开
+              </button>
+            </div>
+          </div>
+        )}
+
+        {updateError && (
+          <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--md-error)', lineHeight: 1.5 }}>
+            {updateError}
+          </div>
+        )}
       </section>
     </div>
   );

@@ -28,6 +28,27 @@ export interface AndroidGuardHealth {
 
 export type DesktopSoundKind = 'pre_break' | 'rest_start' | 'rest_complete' | 'break_due';
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseNotes: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number;
+  htmlUrl: string;
+  publishedAt: string | null;
+  error?: string;
+}
+
+export interface AppUpdateProgress {
+  status: 'downloading' | 'installing' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message?: string;
+}
+
 export interface AntiEyeDesktopApi {
   getSnapshot: () => Promise<DesktopSnapshot>;
   performAction: (action: BreakActionType, snoozeSec?: number) => Promise<{ state: EyeState; settings: UserSettings }>;
@@ -36,6 +57,11 @@ export interface AntiEyeDesktopApi {
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   setTrayLowMemoryMode: (enabled: boolean) => Promise<boolean>;
   testSound: () => Promise<boolean>;
+  getVersion?: () => Promise<string>;
+  checkUpdate?: () => Promise<AppUpdateInfo>;
+  installUpdate?: (downloadUrl: string, assetName: string) => Promise<{ ok: boolean; error?: string }>;
+  openExternal?: (url: string) => Promise<boolean>;
+  onUpdateProgress?: (cb: (ev: AppUpdateProgress) => void) => () => void;
   onStateUpdate: (cb: (snap: DesktopSnapshot) => void) => () => void;
   onSoundCue: (cb: (kind: DesktopSoundKind) => void) => () => void;
 }
@@ -51,9 +77,16 @@ interface CapacitorEyeGuardPlugin {
   openOverlaySettings: () => Promise<void>;
   testSound: () => Promise<void>;
   previewBubble: () => Promise<{ shown: boolean }>;
+  getAppVersion?: () => Promise<{ versionName: string }>;
+  checkForUpdate?: () => Promise<AppUpdateInfo>;
+  downloadAndInstallUpdate?: (args: {
+    downloadUrl: string;
+    assetName: string;
+  }) => Promise<{ ok: boolean; needsInstallPermission?: boolean; error?: string }>;
+  openExternalUrl?: (args: { url: string }) => Promise<void>;
   addListener?: (
-    event: 'stateUpdate',
-    cb: (data: { state: EyeState; settings: UserSettings }) => void,
+    event: 'stateUpdate' | 'updateProgress',
+    cb: (data: any) => void,
   ) => Promise<{ remove: () => void }> | { remove: () => void };
 }
 
@@ -85,6 +118,168 @@ export function isMobileViewport(): boolean {
 export function getAndroidEyeGuardPlugin(): CapacitorEyeGuardPlugin | null {
   if (!isCapacitorNative()) return null;
   return window.Capacitor?.Plugins?.EyeGuard ?? null;
+}
+
+const FALLBACK_VERSION = '2.2.0';
+const GITHUB_RELEASES_URL = 'https://github.com/usotsukisa/Anti-eye/releases';
+
+function compareSemver(a: string, b: string): number {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = clean(a);
+  const pb = clean(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] ?? 0;
+    const nb = pb[i] ?? 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+export async function getAppVersion(): Promise<string> {
+  try {
+    if (window.antiEyeDesktop?.getVersion) {
+      return (await window.antiEyeDesktop.getVersion()) || FALLBACK_VERSION;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin?.getAppVersion) {
+      const res = await Promise.resolve(androidPlugin.getAppVersion());
+      return res?.versionName || FALLBACK_VERSION;
+    }
+  } catch {
+    // ignore
+  }
+  return FALLBACK_VERSION;
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  if (window.antiEyeDesktop?.checkUpdate) {
+    return window.antiEyeDesktop.checkUpdate();
+  }
+  const androidPlugin = getAndroidEyeGuardPlugin();
+  if (androidPlugin?.checkForUpdate) {
+    return Promise.resolve(androidPlugin.checkForUpdate());
+  }
+  // 浏览器预览回退：直接读取公开 GitHub Releases API
+  const currentVersion = FALLBACK_VERSION;
+  try {
+    const res = await fetch('https://api.github.com/repos/usotsukisa/Anti-eye/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseNotes: '',
+        downloadUrl: null,
+        assetName: null,
+        assetSize: 0,
+        htmlUrl: GITHUB_RELEASES_URL,
+        publishedAt: null,
+      };
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const latestVersion = String(data.tag_name || currentVersion).replace(/^v/i, '');
+    const assets: Array<{ name: string; browser_download_url: string; size: number }> =
+      Array.isArray(data.assets) ? data.assets : [];
+    const pick = assets[0] ?? null;
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate: compareSemver(latestVersion, currentVersion) > 0 && Boolean(pick),
+      releaseNotes: String(data.body || '').trim(),
+      downloadUrl: pick?.browser_download_url ?? null,
+      assetName: pick?.name ?? null,
+      assetSize: pick?.size ?? 0,
+      htmlUrl: String(data.html_url || GITHUB_RELEASES_URL),
+      publishedAt: data.published_at ?? null,
+    };
+  } catch (err) {
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      releaseNotes: '',
+      downloadUrl: null,
+      assetName: null,
+      assetSize: 0,
+      htmlUrl: GITHUB_RELEASES_URL,
+      publishedAt: null,
+      error: err instanceof Error ? err.message : '检查更新失败，请稍后重试',
+    };
+  }
+}
+
+export async function downloadAndInstallAppUpdate(
+  downloadUrl: string,
+  assetName: string,
+): Promise<{ ok: boolean; needsInstallPermission?: boolean; error?: string }> {
+  if (window.antiEyeDesktop?.installUpdate) {
+    return window.antiEyeDesktop.installUpdate(downloadUrl, assetName);
+  }
+  const androidPlugin = getAndroidEyeGuardPlugin();
+  if (androidPlugin?.downloadAndInstallUpdate) {
+    return Promise.resolve(androidPlugin.downloadAndInstallUpdate({ downloadUrl, assetName }));
+  }
+  openExternalUrl(downloadUrl);
+  return { ok: true };
+}
+
+export function subscribeUpdateProgress(cb: (ev: AppUpdateProgress) => void): () => void {
+  if (window.antiEyeDesktop?.onUpdateProgress) {
+    return window.antiEyeDesktop.onUpdateProgress(cb);
+  }
+  const androidPlugin = getAndroidEyeGuardPlugin();
+  if (androidPlugin?.addListener) {
+    let removed = false;
+    let handle: { remove: () => void } | null = null;
+    try {
+      Promise.resolve(
+        androidPlugin.addListener('updateProgress', (ev: AppUpdateProgress) => {
+          if (ev) cb(ev);
+        }),
+      )
+        .then((h) => {
+          if (removed) h?.remove?.();
+          else handle = h ?? null;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
+    return () => {
+      removed = true;
+      try {
+        handle?.remove?.();
+      } catch {
+        // ignore
+      }
+    };
+  }
+  return () => {};
+}
+
+export function openExternalUrl(url: string): void {
+  if (!/^https:\/\//i.test(url)) return;
+  if (window.antiEyeDesktop?.openExternal) {
+    window.antiEyeDesktop.openExternal(url).catch(() => {});
+    return;
+  }
+  const androidPlugin = getAndroidEyeGuardPlugin();
+  if (androidPlugin?.openExternalUrl) {
+    Promise.resolve(androidPlugin.openExternalUrl({ url })).catch(() => {});
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export interface AppSnapshot {

@@ -19,6 +19,16 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   setTrayLowMemoryMode: (enabled: boolean) =>
     ipcRenderer.invoke('anti-eye:set-tray-low-memory', enabled),
   testSound: () => ipcRenderer.invoke('anti-eye:test-sound'),
+  getVersion: () => ipcRenderer.invoke('anti-eye:get-version'),
+  checkUpdate: () => ipcRenderer.invoke('anti-eye:check-update'),
+  installUpdate: (downloadUrl: string, assetName: string) =>
+    ipcRenderer.invoke('anti-eye:install-update', { downloadUrl, assetName }),
+  openExternal: (url: string) => ipcRenderer.invoke('anti-eye:open-external', url),
+  onUpdateProgress: (cb: (ev: unknown) => void) => {
+    const listener = (_e: unknown, ev: unknown) => cb(ev);
+    ipcRenderer.on('anti-eye:update-progress', listener);
+    return () => ipcRenderer.removeListener('anti-eye:update-progress', listener);
+  },
   onStateUpdate: (cb: (payload: { state: unknown; settings: unknown }) => void) => {
     const listener = (_e: unknown, payload: { state: unknown; settings: unknown }) => cb(payload);
     ipcRenderer.on('anti-eye:state-update', listener);

@@ -23,6 +23,11 @@ import { GameStateEvent, WindowsGameDetector } from './gameDetector';
 import { NativeSoundPlayer, type SoundCueKind } from './soundPlayer';
 import { createTrayIcon } from './trayIcon';
 import { UdpPeerRelay } from './udpRelay';
+import {
+  checkWindowsUpdate,
+  downloadAndInstallWindowsUpdate,
+  openReleasePage,
+} from './updater';
 
 interface SharedEngineModule {
   DEFAULT_SETTINGS: UserSettings;
@@ -737,6 +742,26 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('anti-eye:test-sound', () => {
     playSoundCue('rest_start', true);
+    return true;
+  });
+
+  ipcMain.handle('anti-eye:get-version', () => app.getVersion());
+
+  ipcMain.handle('anti-eye:check-update', async () => checkWindowsUpdate());
+
+  ipcMain.handle(
+    'anti-eye:install-update',
+    async (_e, payload: { downloadUrl: string; assetName: string }) => {
+      return downloadAndInstallWindowsUpdate(payload.downloadUrl, payload.assetName, (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('anti-eye:update-progress', ev);
+        }
+      });
+    },
+  );
+
+  ipcMain.handle('anti-eye:open-external', (_e, url: string) => {
+    openReleasePage(url);
     return true;
   });
 }

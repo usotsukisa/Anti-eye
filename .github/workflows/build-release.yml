@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -48,11 +51,13 @@ jobs:
           cd apps/web
           npx cap add android
           npx cap sync android
-      - name: Inject native Kotlin EyeGuard v2.1 & fixed Release signing
+      - name: Inject native Kotlin EyeGuard & fixed Release signing
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-          ANDROID_VERSION_NAME: 2.1.${{ github.run_number }}
-        run: node apps/android-native/patch-android-project.mjs
+        run: |
+          VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          echo "Using unified versionName=$VERSION"
+          ANDROID_VERSION_NAME="$VERSION" node apps/android-native/patch-android-project.mjs
       - name: Decode fixed Android Release Keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -80,3 +85,39 @@ jobs:
           path: |
             apps/web/android/app/build/outputs/apk/release/*.apk
             apps/web/android/app/build/outputs/apk/debug/*.apk
+
+  publish-release:
+    needs: [build-windows, build-android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FarLook-Windows-Setup
+          path: dist-release/win
+      - uses: actions/download-artifact@v4
+        with:
+          name: FarLook-Android-APK
+          path: dist-release/android
+      - name: Publish or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          TAG="v${VERSION}"
+          WIN_EXE=$(ls dist-release/win/*.exe | head -n 1)
+          RAW_APK=$(find dist-release/android -name '*.apk' | head -n 1)
+          FINAL_APK="dist-release/FarLook-${VERSION}-Release-Android.apk"
+          cp "$RAW_APK" "$FINAL_APK"
+
+          COMMIT_MSG=$(git log -1 --pretty=%B | head -n 5)
+          WIN_NAME=$(basename "$WIN_EXE")
+          APK_NAME=$(basename "$FINAL_APK")
+          printf '## 远眺 · FarLook %s\n\n%s\n\n### 安装说明\n- **Windows**：下载 `%s`，双击一键覆盖安装（自动关闭旧版、保留设置）\n- **Android**：下载 `%s`，直接覆盖安装（固定正式签名，权限完整保留）\n' "$TAG" "$COMMIT_MSG" "$WIN_NAME" "$APK_NAME" > release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$WIN_EXE" "$FINAL_APK" --clobber
+            gh release edit "$TAG" --title "远眺 · FarLook ${TAG}" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" "$WIN_EXE" "$FINAL_APK" --title "远眺 · FarLook ${TAG}" --notes-file release-notes.md --latest
+          fi

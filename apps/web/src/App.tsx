@@ -5,7 +5,13 @@ import { NavigationShell, type NavTab } from './components/NavigationShell';
 import { DashboardPage } from './pages/DashboardPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { playChime } from './services/audio';
-import { AntiEyeController, isElectronDesktop, type AppSnapshot } from './services/platform';
+import {
+  AntiEyeController,
+  checkAppUpdate,
+  isElectronDesktop,
+  type AppSnapshot,
+  type AppUpdateInfo,
+} from './services/platform';
 import { applyMd3Theme, type ThemeMode, type ThemeSeedId } from './theme/md3';
 
 const STORAGE_THEME_SEED = 'anti_eye_theme_seed';
@@ -34,6 +40,7 @@ export const App: React.FC = () => {
   }
   const [snapshot, setSnapshot] = useState<AppSnapshot>(() => controllerRef.current!.getSnapshot());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   // 1. 应用 MD3 主题变量
   useEffect(() => {
@@ -98,6 +105,19 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // 5. 启动 6 秒后静默检查一次更新（有新版时在「设置」标签显示小红点，失败完全静默）
+  useEffect(() => {
+    if (overlayOnly) return;
+    const t = window.setTimeout(() => {
+      checkAppUpdate()
+        .then((info) => {
+          if (info?.hasUpdate) setUpdateInfo(info);
+        })
+        .catch(() => {});
+    }, 6000);
+    return () => window.clearTimeout(t);
+  }, [overlayOnly]);
+
   const handleAction = (action: BreakActionType, snoozeSec?: number) => {
     controllerRef.current?.performAction(action, snoozeSec).catch(() => {});
   };
@@ -132,6 +152,7 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         peer={state.peer}
+        hasUpdate={Boolean(updateInfo?.hasUpdate)}
         onQuickRest={() => handleAction('start_rest')}
       >
         {activeTab === 'dashboard' ? (
@@ -153,6 +174,8 @@ export const App: React.FC = () => {
             isDesktop={isDesktop}
             autoLaunch={desktop.autoLaunch}
             trayLowMemoryMode={desktop.trayLowMemoryMode}
+            initialUpdateInfo={updateInfo}
+            onUpdateChecked={setUpdateInfo}
             onUpdateSettings={handleUpdateSettings}
             onChangeThemeSeed={setThemeSeed}
             onChangeThemeMode={setThemeMode}
