@@ -18,6 +18,7 @@ import android.media.AudioTrack
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -59,6 +60,8 @@ class EyeGuardService : Service() {
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_SETTINGS_JSON = "settings_json"
         const val KEY_STATE_JSON = "state_json"
+        const val KEY_LAST_PEER_IP = "last_peer_ip"
+        const val KEY_MANUAL_PEER_IP = "manual_peer_ip"
 
         const val UDP_PORT = 3848
 
@@ -75,6 +78,8 @@ class EyeGuardService : Service() {
         const val ACTION_UI_SETTINGS = "com.antieye.app.ACTION_UI_SETTINGS"
         const val ACTION_TEST_SOUND = "com.antieye.app.ACTION_TEST_SOUND"
         const val ACTION_PREVIEW_BUBBLE = "com.antieye.app.ACTION_PREVIEW_BUBBLE"
+        const val ACTION_SET_MANUAL_PEER_IP = "com.antieye.app.ACTION_SET_MANUAL_PEER_IP"
+        const val ACTION_PING_LAN_SYNC = "com.antieye.app.ACTION_PING_LAN_SYNC"
         const val ACTION_NOTIF_START_REST = "com.antieye.app.ACTION_NOTIF_START_REST"
         const val ACTION_NOTIF_COMPLETE_REST = "com.antieye.app.ACTION_NOTIF_COMPLETE_REST"
         const val ACTION_NOTIF_TOGGLE_PAUSE = "com.antieye.app.ACTION_NOTIF_TOGGLE_PAUSE"
@@ -85,6 +90,7 @@ class EyeGuardService : Service() {
         const val EXTRA_SNOOZE_SEC = "snooze_sec"
         const val EXTRA_SETTINGS_PATCH = "settings_patch"
         const val EXTRA_SNAPSHOT_JSON = "snapshot_json"
+        const val EXTRA_MANUAL_PEER_IP = "manual_peer_ip"
 
         @Volatile
         private var runningInstance: EyeGuardService? = null
@@ -97,7 +103,49 @@ class EyeGuardService : Service() {
             return JSONObject().apply {
                 put("state", state.toJson(settings, System.currentTimeMillis()))
                 put("settings", settings.toJson())
+                put("lanSync", JSONObject().apply {
+                    put("localIps", JSONArray(getLocalLanIpsStatic()))
+                    put("peerIp", prefs.getString(KEY_LAST_PEER_IP, null) ?: JSONObject.NULL)
+                    put("manualPeerIp", prefs.getString(KEY_MANUAL_PEER_IP, "") ?: "")
+                })
             }
+        }
+
+        private fun isVirtualInterfaceName(name: String): Boolean {
+            val n = name.lowercase()
+            return n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") ||
+                n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("dummy") ||
+                n.startsWith("v4-") || n.contains("clash") || n.contains("vpn") || n.contains("wg")
+        }
+
+        private fun isVirtualOrNonLanIp(ip: String): Boolean {
+            val p = ip.split(".").mapNotNull { it.toIntOrNull() }
+            if (p.size != 4) return true
+            if (p[0] == 127) return true
+            if (p[0] == 169 && p[1] == 254) return true
+            if (p[0] == 198 && (p[1] == 18 || p[1] == 19)) return true
+            if (p[0] == 100 && p[1] in 64..127) return true
+            return false
+        }
+
+        private fun getLocalLanIpsStatic(): List<String> {
+            val ips = LinkedHashSet<String>()
+            try {
+                val ifaces = NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val iface = ifaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback || isVirtualInterfaceName(iface.name)) continue
+                    for (ia in iface.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            val host = addr.hostAddress ?: continue
+                            if (!isVirtualOrNonLanIp(host)) ips.add(host)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            return ips.toList()
         }
 
         private fun defaultSettings(): SettingsData = SettingsData()
@@ -158,6 +206,7 @@ class EyeGuardService : Service() {
                         currentBreakType = breakType,
                         cycleCount = cycle,
                         preBreakWarned = j.optBoolean("preBreakWarned", false),
+                        phaseChangedAtMs = j.optLong("phaseChangedAtMs", 0L),
                         updatedAtMs = j.optLong("updatedAtMs", now),
                     )
                 }
@@ -259,6 +308,7 @@ class EyeGuardService : Service() {
         var preBreakWarned: Boolean = false,
         var peer: PeerData? = null,
         var handoffNotice: String? = null,
+        var phaseChangedAtMs: Long = 0L,
         var updatedAtMs: Long = System.currentTimeMillis(),
     ) {
         fun effectiveActiveMs(now: Long): Long {
@@ -293,6 +343,7 @@ class EyeGuardService : Service() {
             put("afterGame", false)
             put("peer", peer?.toJson() ?: JSONObject.NULL)
             put("handoffNotice", handoffNotice ?: JSONObject.NULL)
+            put("phaseChangedAtMs", phaseChangedAtMs)
             put("updatedAtMs", updatedAtMs)
         }
     }
@@ -319,15 +370,21 @@ class EyeGuardService : Service() {
     private var bubbleDismissedForCycle = false
     private var previewBubbleEndsAtMs = 0L
 
-    // UDP 局域网零配置接力（仅 Wi-Fi 运行，记住对端 IP 后单播+广播双发）
+    // UDP 局域网零配置接力（通过 NetworkRequest 绑定物理 Wi-Fi 网络，彻底绕过 Clash/VPN 代理！）
     @Volatile
     private var isOnWifi = false
+    @Volatile
+    private var wifiNetwork: Network? = null
     @Volatile
     private var udpRunning = false
     @Volatile
     private var udpSocket: DatagramSocket? = null
     @Volatile
     private var lastPeerIp: InetAddress? = null
+    @Volatile
+    private var manualPeerIp: String = ""
+    private var lastHandshakePeerId = ""
+    private var lastHandshakeMs = 0L
     private var udpThread: Thread? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -444,6 +501,15 @@ class EyeGuardService : Service() {
             prefs.edit().putString(KEY_DEVICE_ID, it).apply()
         }
         prefs.edit().putBoolean(KEY_ENABLED, true).apply()
+        manualPeerIp = (prefs.getString(KEY_MANUAL_PEER_IP, "") ?: "").trim()
+        prefs.getString(KEY_LAST_PEER_IP, null)?.trim()?.takeIf { it.isNotBlank() }?.let { savedIp ->
+            ioExecutor.execute {
+                try {
+                    lastPeerIp = InetAddress.getByName(savedIp)
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         synchronized(stateLock) {
             settings = parseSettings(prefs.getString(KEY_SETTINGS_JSON, null))
@@ -534,6 +600,20 @@ class EyeGuardService : Service() {
                 }
                 playChimeAsync("pre_break", force = true)
             }
+            ACTION_SET_MANUAL_PEER_IP -> {
+                val ip = (intent.getStringExtra(EXTRA_MANUAL_PEER_IP) ?: "").trim()
+                manualPeerIp = ip
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_MANUAL_PEER_IP, ip)
+                    .apply()
+                sendUdpPacketAsync("beacon")
+                broadcastSnapshotToUi()
+            }
+            ACTION_PING_LAN_SYNC -> {
+                sendUdpPacketAsync("beacon")
+                broadcastSnapshotToUi()
+            }
             else -> {
                 // ACTION_START 或系统重启拉起：保持当前状态，只推送快照
                 broadcastSnapshotToUi()
@@ -612,11 +692,14 @@ class EyeGuardService : Service() {
         if (state.phase == "RESTING") {
             val ends = state.restEndsAtMs ?: now
             if (now >= ends) {
-                state.cycleCount += 1
+                val nextCycle = if (state.currentBreakType == "long") 0 else state.cycleCount + 1
+                state.cycleCount = nextCycle
+                state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (nextCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
                 state.accumulatedActiveMs = 0L
                 state.restEndsAtMs = null
                 state.preBreakWarned = false
                 state.handoffNotice = null
+                state.phaseChangedAtMs = now
                 if (screenInteractive) {
                     state.phase = "ACTIVE"
                     state.activeSegmentStartMs = now
@@ -684,12 +767,13 @@ class EyeGuardService : Service() {
     }
 
     private fun triggerBreakLocked(now: Long) {
-        val isLong = (state.cycleCount + 1) % max(1, settings.cyclesPerLongBreak) == 0
+        val isLong = settings.cyclesPerLongBreak > 0 && (state.cycleCount + 1) % settings.cyclesPerLongBreak == 0
         state.currentBreakType = if (isLong) "long" else "short"
         state.accumulatedActiveMs = 0L
         state.activeSegmentStartMs = null
         state.preBreakWarned = false
         state.handoffNotice = null
+        state.phaseChangedAtMs = now
         state.updatedAtMs = now
 
         cancelNotification(NOTIF_PRE_WARN_ID)
@@ -715,30 +799,59 @@ class EyeGuardService : Service() {
         }
     }
 
-    private fun handleAction(action: String, snoozeSec: Int?, broadcastUdp: Boolean) {
+    private fun handleAction(
+        action: String,
+        snoozeSec: Int?,
+        broadcastUdp: Boolean,
+        overrideBreakType: String? = null,
+        overrideRestRemainMs: Long? = null,
+        overrideCycleCount: Int? = null,
+        overridePhaseChangedAtMs: Long? = null,
+    ) {
         val now = System.currentTimeMillis()
         synchronized(stateLock) {
+            val effectivePhaseTs = max(now, overridePhaseChangedAtMs ?: now)
             when (action) {
                 "start_rest" -> {
-                    val isLong = state.currentBreakType == "long"
-                    val durSec = if (isLong) settings.longBreakSec else settings.shortBreakSec
+                    val syncedCycle = overrideCycleCount ?: state.cycleCount
+                    val breakType = when (overrideBreakType) {
+                        "long", "short" -> overrideBreakType
+                        else -> if (state.phase == "BREAK_DUE") state.currentBreakType
+                        else if (settings.cyclesPerLongBreak > 0 && (syncedCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
+                    }
+                    val durMs = if (overrideRestRemainMs != null && overrideRestRemainMs > 2_000L) {
+                        overrideRestRemainMs
+                    } else {
+                        (if (breakType == "long") settings.longBreakSec else settings.shortBreakSec) * 1000L
+                    }
                     state.phase = "RESTING"
+                    state.cycleCount = syncedCycle
+                    state.currentBreakType = breakType
                     state.accumulatedActiveMs = 0L
                     state.activeSegmentStartMs = null
                     state.snoozeUntilMs = null
-                    state.restEndsAtMs = now + durSec * 1000L
+                    state.restEndsAtMs = now + durMs
                     state.preBreakWarned = false
-                    state.handoffNotice = null
+                    state.handoffNotice = if (!broadcastUdp && state.peer != null) "已与 ${state.peer!!.deviceName} 同步远眺" else null
+                    state.phaseChangedAtMs = effectivePhaseTs
                     bubbleDismissedForCycle = false
                     cancelPreWarnAndBreakNotifs()
+                    if (!broadcastUdp && screenInteractive) {
+                        playChimeAsync("rest_start")
+                        vibrateRestStart()
+                    }
                 }
                 "complete_rest" -> {
-                    state.cycleCount += 1
+                    val wasResting = state.phase == "RESTING"
+                    val nextCycle = overrideCycleCount ?: (if (state.currentBreakType == "long") 0 else state.cycleCount + 1)
+                    state.cycleCount = nextCycle
+                    state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (nextCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
                     state.accumulatedActiveMs = 0L
                     state.restEndsAtMs = null
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    state.phaseChangedAtMs = effectivePhaseTs
                     lastRestCompletedAtMs = now
                     bubbleDismissedForCycle = false
                     bubbleOverlay?.dismiss()
@@ -746,6 +859,10 @@ class EyeGuardService : Service() {
                         state.phase = "ACTIVE"
                         state.activeSegmentStartMs = now
                         state.lastActiveAtMs = now
+                        if (!broadcastUdp && wasResting) {
+                            playChimeAsync("rest_complete")
+                            vibrateRestComplete()
+                        }
                     } else {
                         state.phase = "IDLE"
                         state.activeSegmentStartMs = null
@@ -759,6 +876,7 @@ class EyeGuardService : Service() {
                     state.restEndsAtMs = null
                     state.snoozeUntilMs = now + sec * 1000L
                     state.preBreakWarned = false
+                    state.phaseChangedAtMs = effectivePhaseTs
                     bubbleDismissedForCycle = false
                     bubbleOverlay?.dismiss()
                     cancelPreWarnAndBreakNotifs()
@@ -769,9 +887,15 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.handoffNotice = null
+                    state.phaseChangedAtMs = effectivePhaseTs
                     bubbleDismissedForCycle = false
                     bubbleOverlay?.dismiss()
-                    if (action == "reset") state.cycleCount = 0
+                    if (action == "reset") {
+                        state.cycleCount = 0
+                    } else if (overrideCycleCount != null) {
+                        state.cycleCount = overrideCycleCount
+                    }
+                    state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (state.cycleCount + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
                     if (screenInteractive) {
                         state.phase = "ACTIVE"
                         state.activeSegmentStartMs = now
@@ -791,11 +915,13 @@ class EyeGuardService : Service() {
                     state.snoozeUntilMs = null
                     state.preBreakWarned = false
                     state.phase = "PAUSED"
+                    state.phaseChangedAtMs = effectivePhaseTs
                     bubbleOverlay?.dismiss()
                     cancelPreWarnAndBreakNotifs()
                 }
                 "resume" -> {
                     if (state.phase == "PAUSED") {
+                        state.phaseChangedAtMs = effectivePhaseTs
                         if (screenInteractive) {
                             state.phase = "ACTIVE"
                             state.activeSegmentStartMs = now
@@ -815,29 +941,55 @@ class EyeGuardService : Service() {
         }
     }
 
-    // ==================== 零配置 UDP 局域网接力（Port 3848） ====================
+    // ==================== 零配置 UDP 局域网接力（Port 3848，物理 Wi-Fi 直连绕过 VPN/Clash） ====================
 
     private fun registerWifiMonitor() {
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            isOnWifi = checkCurrentWifi(cm)
-            if (isOnWifi) startUdpRelay()
+            val existingWifi = findPhysicalWifiNetwork(cm)
+            if (existingWifi != null) {
+                wifiNetwork = existingWifi
+                isOnWifi = true
+                startUdpRelay()
+            }
+
+            // 专门监听物理 TRANSPORT_WIFI 网络：即使手机常开 Clash/VPN 代理，依然能准确拿到真实 Wi-Fi Network！
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
 
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    refreshWifiState(cm)
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                    val changedNet = wifiNetwork != network || !isOnWifi
+                    wifiNetwork = network
+                    isOnWifi = true
+                    if (changedNet) {
+                        stopUdpRelay()
+                        startUdpRelay()
+                        sendUdpPacketAsync("beacon")
+                    }
+                    updateMulticastLock()
                 }
 
                 override fun onLost(network: Network) {
-                    refreshWifiState(cm)
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    refreshWifiState(cm)
+                    if (wifiNetwork == network) {
+                        val fallback = findPhysicalWifiNetwork(cm)
+                        wifiNetwork = fallback
+                        isOnWifi = fallback != null
+                        if (!isOnWifi) {
+                            stopUdpRelay()
+                        } else {
+                            stopUdpRelay()
+                            startUdpRelay()
+                        }
+                        updateMulticastLock()
+                    }
                 }
             }
             networkCallback = cb
-            cm.registerDefaultNetworkCallback(cb)
+            cm.registerNetworkCallback(request, cb)
         } catch (_: Exception) {
         }
     }
@@ -850,30 +1002,25 @@ class EyeGuardService : Service() {
         } catch (_: Exception) {
         } finally {
             networkCallback = null
+            wifiNetwork = null
         }
     }
 
-    private fun checkCurrentWifi(cm: ConnectivityManager): Boolean {
+    @Suppress("DEPRECATION")
+    private fun findPhysicalWifiNetwork(cm: ConnectivityManager): Network? {
         return try {
-            val activeNet = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(activeNet) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                ) {
+                    return net
+                }
+            }
+            null
         } catch (_: Exception) {
-            false
+            null
         }
-    }
-
-    private fun refreshWifiState(cm: ConnectivityManager) {
-        val nowWifi = checkCurrentWifi(cm)
-        if (nowWifi == isOnWifi) return
-        isOnWifi = nowWifi
-        if (nowWifi) {
-            startUdpRelay()
-            sendUdpPacketAsync("beacon")
-        } else {
-            stopUdpRelay()
-        }
-        updateMulticastLock()
     }
 
     private fun updateMulticastLock() {
@@ -908,6 +1055,14 @@ class EyeGuardService : Service() {
         }
     }
 
+    private fun bindSocketToWifi(sock: DatagramSocket) {
+        try {
+            wifiNetwork?.bindSocket(sock)
+        } catch (_: Exception) {
+            // 部分 ROM 限制时回退默认路由，仍保留单播与子网广播
+        }
+    }
+
     private fun startUdpRelay() {
         if (udpRunning) return
         udpRunning = true
@@ -918,8 +1073,10 @@ class EyeGuardService : Service() {
                 sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
-                    bind(InetSocketAddress(UDP_PORT))
                 }
+                // 关键：将 UDP 套接字绑定到物理 Wi-Fi 网络，彻底绕过 Android Clash/VPN TUN 虚拟网卡！
+                bindSocketToWifi(sock)
+                sock.bind(InetSocketAddress(UDP_PORT))
                 udpSocket = sock
                 val buf = ByteArray(2048)
                 while (udpRunning && !Thread.currentThread().isInterrupted) {
@@ -939,7 +1096,7 @@ class EyeGuardService : Service() {
                 udpRunning = false
             }
         }.apply {
-            name = "AntiEye-UDP-Relay"
+            name = "FarLook-UDP-Relay"
             isDaemon = true
         }
         udpThread = t
@@ -964,8 +1121,15 @@ class EyeGuardService : Service() {
             if (pkt.optInt("v", 0) != 2) return
             val remoteId = pkt.optString("deviceId", "")
             if (remoteId.isBlank() || remoteId == deviceId) return
-            if (senderAddress is Inet4Address && !senderAddress.isLoopbackAddress) {
-                lastPeerIp = senderAddress
+            val senderHost = senderAddress?.hostAddress
+            if (senderAddress is Inet4Address && !senderAddress.isLoopbackAddress && senderHost != null && !isVirtualOrNonLanIp(senderHost)) {
+                if (lastPeerIp?.hostAddress != senderHost) {
+                    lastPeerIp = senderAddress
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_PEER_IP, senderHost)
+                        .apply()
+                }
             }
 
             val type = pkt.optString("type", "")
@@ -976,20 +1140,44 @@ class EyeGuardService : Service() {
             val remoteElapsed = pkt.optLong("elapsedMs", 0L).coerceAtLeast(0L)
             val remoteRestRemain = pkt.optLong("restRemainingMs", 0L).coerceAtLeast(0L)
             val remoteSnoozeRemain = pkt.optLong("snoozeRemainingMs", 0L).coerceAtLeast(0L)
+            val remoteCycleCount = if (pkt.has("cycleCount") && !pkt.isNull("cycleCount")) pkt.optInt("cycleCount", -1).takeIf { it >= 0 } else null
+            val remoteBreakType = pkt.optString("breakType", "").takeIf { it == "short" || it == "long" }
+            val remoteTs = pkt.optLong("ts", 0L)
+            val now = System.currentTimeMillis()
+            val clocksClose = remoteTs > 0L && kotlin.math.abs(remoteTs - now) < 120_000L
+            val remotePhaseTs = if (clocksClose && pkt.has("phaseChangedAtMs")) pkt.optLong("phaseChangedAtMs", 0L) else 0L
             val remoteInGame = pkt.optBoolean("inGame", false)
             val remoteGameName = if (pkt.isNull("gameName")) null else pkt.optString("gameName").takeIf { it.isNotBlank() }
-            val now = System.currentTimeMillis()
+
+            // 首次握手或超过 60 秒重新发现对端时，立刻回发一次心跳让电脑端秒级识别本机 IP
+            val shouldReplyHandshake = (remoteId != lastHandshakePeerId) || (now - lastHandshakeMs > 60_000L)
+            if (shouldReplyHandshake) {
+                lastHandshakePeerId = remoteId
+                lastHandshakeMs = now
+                sendUdpPacketAsync("beacon")
+            }
 
             if (type == "action") {
                 val action = pkt.optString("action", "")
                 val snooze = if (pkt.has("snoozeSec")) pkt.optInt("snoozeSec", 300) else null
                 if (action.isNotBlank()) {
-                    // 防止重复 start_rest 打架或刚结束休息又被拉回休息
                     val skipDup = synchronized(stateLock) {
-                        action == "start_rest" && (state.phase == "RESTING" || (now - lastRestCompletedAtMs) < 6_000L)
+                        action == "start_rest" &&
+                            ((state.phase == "RESTING" && (remoteBreakType == null || remoteBreakType == state.currentBreakType)) ||
+                                (now - lastRestCompletedAtMs) < 6_000L)
                     }
                     if (!skipDup) {
-                        mainHandler.post { handleAction(action, snooze, broadcastUdp = false) }
+                        mainHandler.post {
+                            handleAction(
+                                action = action,
+                                snoozeSec = snooze,
+                                broadcastUdp = false,
+                                overrideBreakType = remoteBreakType,
+                                overrideRestRemainMs = remoteRestRemain.takeIf { it > 2_000L },
+                                overrideCycleCount = remoteCycleCount,
+                                overridePhaseChangedAtMs = remotePhaseTs.takeIf { it > 0L },
+                            )
+                        }
                     }
                 }
                 return
@@ -997,6 +1185,7 @@ class EyeGuardService : Service() {
 
             var changed = false
             synchronized(stateLock) {
+                val prevPeerId = state.peer?.deviceId
                 state.peer = PeerData(
                     deviceId = remoteId,
                     deviceName = remoteName,
@@ -1008,52 +1197,144 @@ class EyeGuardService : Service() {
                     lastActiveMs = if (remoteActive) now else (state.peer?.lastActiveMs ?: now),
                     elapsedMs = remoteElapsed,
                 )
+                if (prevPeerId != remoteId) changed = true
 
                 if (type == "settings") {
                     val remoteSettings = pkt.optJSONObject("settings")
                     if (remoteSettings != null) {
                         val remoteUpdated = remoteSettings.optLong("updatedAtMs", 0L)
-                        if (remoteUpdated > settings.updatedAtMs) {
-                            settings = settings.applyPatch(remoteSettings, remoteUpdated)
+                        if (remoteUpdated >= settings.updatedAtMs) {
+                            settings = settings.applyPatch(remoteSettings, max(now, remoteUpdated))
                             persistSettings()
                             changed = true
                         }
                     }
                 } else if (type == "beacon" || type == "idle") {
-                    // 心跳兜底同步：对端正在远眺或推迟时立刻同步，避免双端错峰打架
-                    if (remotePhase == "RESTING" && remoteRestRemain > 2_000L && state.phase != "RESTING" && state.phase != "PAUSED" && (now - lastRestCompletedAtMs) >= 6_000L) {
+                    val localPhaseTs = state.phaseChangedAtMs
+                    val remoteHasNewerPhase = remotePhaseTs > localPhaseTs + 1_500L
+                    val workMs = settings.workDurationSec * 1000L
+                    val syncedCycle = remoteCycleCount ?: state.cycleCount
+
+                    // 1. 权威阶段时间戳兜底：即使 action 丢包，下一次 4 秒心跳也会强制对齐两端阶段！
+                    if (remoteHasNewerPhase && (remotePhase == "ACTIVE" || remotePhase == "IDLE") &&
+                        (state.phase == "RESTING" || state.phase == "BREAK_DUE" || state.phase == "SNOOZED")
+                    ) {
+                        val wasResting = state.phase == "RESTING"
+                        val clamped = min(remoteElapsed, max(0L, workMs - 2_000L))
+                        state.cycleCount = syncedCycle
+                        state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (syncedCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
+                        state.accumulatedActiveMs = clamped
+                        state.restEndsAtMs = null
+                        state.snoozeUntilMs = null
+                        state.preBreakWarned = false
+                        state.phaseChangedAtMs = remotePhaseTs
+                        state.handoffNotice = "已与 $remoteName 同步结束休息"
+                        lastRestCompletedAtMs = now
+                        if (screenInteractive) {
+                            state.phase = "ACTIVE"
+                            state.activeSegmentStartMs = now
+                            state.lastActiveAtMs = now
+                            if (wasResting) {
+                                playChimeAsync("rest_complete")
+                                vibrateRestComplete()
+                            }
+                        } else {
+                            state.phase = "IDLE"
+                            state.activeSegmentStartMs = null
+                        }
+                        state.updatedAtMs = now
+                        mainHandler.post {
+                            bubbleOverlay?.dismiss()
+                            cancelPreWarnAndBreakNotifs()
+                        }
+                        changed = true
+                    } else if (remoteHasNewerPhase && remotePhase == "PAUSED" && state.phase != "PAUSED") {
+                        state.phase = "PAUSED"
+                        state.cycleCount = syncedCycle
+                        state.activeSegmentStartMs = null
+                        state.restEndsAtMs = null
+                        state.snoozeUntilMs = null
+                        state.preBreakWarned = false
+                        state.phaseChangedAtMs = remotePhaseTs
+                        state.handoffNotice = "已与 $remoteName 同步暂停"
+                        state.updatedAtMs = now
+                        mainHandler.post {
+                            bubbleOverlay?.dismiss()
+                            cancelPreWarnAndBreakNotifs()
+                        }
+                        changed = true
+                    } else if (remotePhase == "RESTING" && remoteRestRemain > 2_000L && state.phase != "PAUSED" &&
+                        (now - lastRestCompletedAtMs) >= 6_000L &&
+                        (state.phase != "RESTING" ||
+                            (remoteHasNewerPhase &&
+                                ((remoteBreakType != null && remoteBreakType != state.currentBreakType) ||
+                                    (state.restEndsAtMs != null && kotlin.math.abs((state.restEndsAtMs!! - now) - remoteRestRemain) > 10_000L))))
+                    ) {
+                        val wasResting = state.phase == "RESTING"
+                        val breakType = remoteBreakType
+                            ?: if (settings.cyclesPerLongBreak > 0 && (syncedCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
                         state.phase = "RESTING"
+                        state.cycleCount = syncedCycle
+                        state.currentBreakType = breakType
                         state.accumulatedActiveMs = 0L
                         state.activeSegmentStartMs = null
                         state.snoozeUntilMs = null
                         state.restEndsAtMs = now + remoteRestRemain
                         state.preBreakWarned = false
                         state.handoffNotice = "已与 $remoteName 同步远眺"
+                        state.phaseChangedAtMs = max(localPhaseTs, if (remotePhaseTs > 0L) remotePhaseTs else now)
                         state.updatedAtMs = now
+                        if (!wasResting && screenInteractive) {
+                            playChimeAsync("rest_start")
+                            vibrateRestStart()
+                        }
                         changed = true
                     } else if (remotePhase == "SNOOZED" && remoteSnoozeRemain > 5_000L && state.phase != "SNOOZED" && state.phase != "PAUSED") {
                         state.phase = "SNOOZED"
+                        state.cycleCount = syncedCycle
                         state.activeSegmentStartMs = null
                         state.restEndsAtMs = null
                         state.snoozeUntilMs = now + remoteSnoozeRemain
                         state.preBreakWarned = false
                         state.handoffNotice = "已与 $remoteName 同步推迟"
+                        state.phaseChangedAtMs = max(localPhaseTs, if (remotePhaseTs > 0L) remotePhaseTs else now)
                         state.updatedAtMs = now
                         changed = true
                     } else if (state.phase == "ACTIVE" || state.phase == "IDLE") {
-                        // 2 秒精准收敛：对端用眼时长领先 >= 2 秒即立刻对齐
-                        val maxAllowed = settings.workDurationSec * 1000L
-                        val cappedRemote = min(remoteElapsed, maxAllowed - 2_000L).coerceAtLeast(0L)
+                        // 若对端刚完成休息开启了新一轮，本机还停留在旧轮次高进度 -> 立刻对齐新轮次！
                         val localEff = state.effectiveActiveMs(now)
-                        if (cappedRemote > localEff + 2_000L) {
-                            state.accumulatedActiveMs = cappedRemote
-                            if (state.phase == "ACTIVE") {
-                                state.activeSegmentStartMs = now
-                            }
+                        if (remoteHasNewerPhase && remoteElapsed < 20_000L && localEff > 60_000L) {
+                            state.cycleCount = syncedCycle
+                            state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (syncedCycle + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
+                            state.accumulatedActiveMs = remoteElapsed
+                            if (state.phase == "ACTIVE") state.activeSegmentStartMs = now
                             state.lastActiveAtMs = now
-                            state.handoffNotice = "已与 $remoteName 同步计时"
+                            state.preBreakWarned = false
+                            state.phaseChangedAtMs = remotePhaseTs
+                            state.handoffNotice = "已与 $remoteName 同步新一轮计时"
                             state.updatedAtMs = now
                             changed = true
+                        } else {
+                            // 同步轮次（杜绝一端短休 20s、另一端长休 5m）
+                            if (remoteCycleCount != null && remoteCycleCount != state.cycleCount &&
+                                (remotePhaseTs >= localPhaseTs || remoteCycleCount > state.cycleCount)
+                            ) {
+                                state.cycleCount = remoteCycleCount
+                                state.currentBreakType = if (settings.cyclesPerLongBreak > 0 && (remoteCycleCount + 1) % settings.cyclesPerLongBreak == 0) "long" else "short"
+                                changed = true
+                            }
+                            // 2 秒精准收敛：对端用眼时长领先 >= 2 秒即立刻对齐
+                            val cappedRemote = min(remoteElapsed, max(0L, workMs - 2_000L))
+                            if (cappedRemote > localEff + 2_000L) {
+                                state.accumulatedActiveMs = cappedRemote
+                                if (state.phase == "ACTIVE") {
+                                    state.activeSegmentStartMs = now
+                                }
+                                state.lastActiveAtMs = now
+                                state.handoffNotice = "已与 $remoteName 同步计时"
+                                state.updatedAtMs = now
+                                changed = true
+                            }
                         }
                     }
                 }
@@ -1067,7 +1348,7 @@ class EyeGuardService : Service() {
     }
 
     private fun sendUdpPacketAsync(type: String, action: String? = null, snoozeSec: Int? = null) {
-        if (!isOnWifi) return
+        if (!isOnWifi && manualPeerIp.isBlank()) return
         val payload = synchronized(stateLock) {
             val now = System.currentTimeMillis()
             JSONObject().apply {
@@ -1079,6 +1360,9 @@ class EyeGuardService : Service() {
                 put("active", screenInteractive && state.phase == "ACTIVE")
                 put("phase", state.phase)
                 put("elapsedMs", state.effectiveActiveMs(now))
+                put("cycleCount", state.cycleCount)
+                put("breakType", state.currentBreakType)
+                put("phaseChangedAtMs", state.phaseChangedAtMs)
                 if (state.phase == "RESTING" && state.restEndsAtMs != null) {
                     put("restRemainingMs", max(0L, state.restEndsAtMs!! - now))
                 }
@@ -1099,6 +1383,12 @@ class EyeGuardService : Service() {
                 val data = payload.toByteArray(Charsets.UTF_8)
                 val targets = LinkedHashSet<InetAddress>(getBroadcastAddresses())
                 lastPeerIp?.let { targets.add(it) }
+                if (manualPeerIp.isNotBlank()) {
+                    try {
+                        targets.add(InetAddress.getByName(manualPeerIp))
+                    } catch (_: Exception) {
+                    }
+                }
                 val sock = udpSocket
                 if (sock != null && !sock.isClosed) {
                     for (addr in targets) {
@@ -1110,6 +1400,7 @@ class EyeGuardService : Service() {
                 } else {
                     DatagramSocket().use { tmp ->
                         tmp.broadcast = true
+                        bindSocketToWifi(tmp)
                         for (addr in targets) {
                             try {
                                 tmp.send(DatagramPacket(data, data.size, addr, UDP_PORT))
@@ -1134,11 +1425,15 @@ class EyeGuardService : Service() {
             val ifaces = NetworkInterface.getNetworkInterfaces()
             while (ifaces != null && ifaces.hasMoreElements()) {
                 val iface = ifaces.nextElement()
-                if (!iface.isUp || iface.isLoopback) continue
+                if (!iface.isUp || iface.isLoopback || isVirtualInterfaceName(iface.name)) continue
                 for (ia in iface.interfaceAddresses) {
+                    val localAddr = ia.address
                     val bcast = ia.broadcast
-                    if (bcast is Inet4Address) {
-                        result.add(bcast)
+                    if (localAddr is Inet4Address && bcast is Inet4Address) {
+                        val host = localAddr.hostAddress ?: continue
+                        if (!isVirtualOrNonLanIp(host)) {
+                            result.add(bcast)
+                        }
                     }
                 }
             }
@@ -1569,6 +1864,11 @@ class EyeGuardService : Service() {
             return JSONObject().apply {
                 put("state", state.toJson(settings, now))
                 put("settings", settings.toJson())
+                put("lanSync", JSONObject().apply {
+                    put("localIps", JSONArray(getLocalLanIpsStatic()))
+                    put("peerIp", lastPeerIp?.hostAddress ?: JSONObject.NULL)
+                    put("manualPeerIp", manualPeerIp)
+                })
             }
         }
     }

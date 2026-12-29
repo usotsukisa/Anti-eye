@@ -158,4 +158,78 @@ describe('Anti-Eye v2.0 Pure Local + UDP Peer State Machine', () => {
     assert.equal(synced.state.phase, 'ACTIVE');
     assert.equal(synced.state.accumulatedActiveMs, 0);
   });
+
+  it('长短休严格同步：PC 进入 5 分钟长休，手机轮次落后也能同步为 5 分钟长休而非 20 秒', () => {
+    const t0 = 1_700_000_000_000;
+    let phoneState = createInitialState(t0);
+    ({ state: phoneState } = onLocalActive(phoneState, settings, t0));
+    assert.equal(phoneState.cycleCount, 0);
+
+    const synced = onPeerPacket(
+      phoneState,
+      settings,
+      {
+        v: 2,
+        type: 'action',
+        deviceId: 'win-1',
+        deviceName: 'Windows 电脑',
+        platform: 'windows',
+        active: true,
+        phase: 'RESTING',
+        elapsedMs: 0,
+        cycleCount: 2,
+        breakType: 'long',
+        restRemainingMs: 300_000,
+        phaseChangedAtMs: t0 + 10_000,
+        inGame: false,
+        gameName: null,
+        action: 'start_rest',
+        ts: t0 + 10_000,
+      },
+      true,
+      t0 + 10_000,
+    );
+    assert.equal(synced.state.phase, 'RESTING');
+    assert.equal(synced.state.currentBreakType, 'long');
+    assert.equal(synced.state.cycleCount, 2);
+    assert.equal(synced.state.restEndsAtMs, t0 + 310_000);
+  });
+
+  it('丢包兜底收敛：手机完成 20 秒休息后电脑漏收 action，下次心跳立刻结束电脑端残余长休', () => {
+    const t0 = 1_700_000_000_000;
+    let pcState = createInitialState(t0);
+    ({ state: pcState } = onLocalActive(pcState, settings, t0));
+    pcState = { ...pcState, cycleCount: 2 };
+    ({ state: pcState } = applyBreakAction(pcState, settings, 'start_rest', true, t0 + 5_000));
+    assert.equal(pcState.phase, 'RESTING');
+    assert.equal(pcState.currentBreakType, 'long');
+
+    // 25 秒后，手机早已完成 20 秒休息并重新进入 ACTIVE，发来普通 beacon 心跳
+    const recovered = onPeerPacket(
+      pcState,
+      settings,
+      {
+        v: 2,
+        type: 'beacon',
+        deviceId: 'android-1',
+        deviceName: 'Android 手机',
+        platform: 'android',
+        active: true,
+        phase: 'ACTIVE',
+        elapsedMs: 4_000,
+        cycleCount: 1,
+        breakType: 'short',
+        phaseChangedAtMs: t0 + 25_000,
+        inGame: false,
+        gameName: null,
+        ts: t0 + 29_000,
+      },
+      true,
+      t0 + 29_000,
+    );
+    assert.equal(recovered.state.phase, 'ACTIVE');
+    assert.equal(recovered.state.cycleCount, 1);
+    assert.equal(recovered.state.restEndsAtMs, null);
+    assert.equal(recovered.effects.restCompleted, true);
+  });
 });

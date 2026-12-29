@@ -132,6 +132,10 @@ let isScreenLocked = false;
 let trayLowMemoryMode = true;
 let deviceId = '';
 let deviceName = os.hostname() || 'Windows 电脑';
+let lastPeerIp: string | null = null;
+let manualPeerIp: string | null = null;
+let lastHandshakePeerId = '';
+let lastHandshakeMs = 0;
 
 let eyeState!: EyeState;
 let settings!: UserSettings;
@@ -178,11 +182,15 @@ function loadPrefs(): void {
       deviceId?: string;
       deviceName?: string;
       trayLowMemoryMode?: boolean;
+      lastPeerIp?: string | null;
+      manualPeerIp?: string | null;
       settings?: Partial<UserSettings>;
     };
     if (raw.deviceId) deviceId = raw.deviceId;
     if (raw.deviceName) deviceName = raw.deviceName;
     if (typeof raw.trayLowMemoryMode === 'boolean') trayLowMemoryMode = raw.trayLowMemoryMode;
+    if (typeof raw.lastPeerIp === 'string') lastPeerIp = raw.lastPeerIp;
+    if (typeof raw.manualPeerIp === 'string') manualPeerIp = raw.manualPeerIp;
     if (raw.settings) settings = { ...shared.DEFAULT_SETTINGS, ...raw.settings };
   } catch {
     // ignore
@@ -193,7 +201,11 @@ function savePrefs(): void {
   try {
     fs.writeFileSync(
       getPrefsPath(),
-      JSON.stringify({ deviceId, deviceName, trayLowMemoryMode, settings }, null, 2),
+      JSON.stringify(
+        { deviceId, deviceName, trayLowMemoryMode, lastPeerIp, manualPeerIp, settings },
+        null,
+        2,
+      ),
     );
   } catch {
     // ignore
@@ -232,6 +244,11 @@ function buildDesktopSnapshot() {
       trayLowMemoryMode,
       manualGameMode: Boolean(gameDetector?.isManualOverride()),
     },
+    lanSync: {
+      localIps: udpRelay?.getLocalLanIps() ?? [],
+      peerIp: udpRelay?.getActivePeerIp() ?? lastPeerIp,
+      manualPeerIp: manualPeerIp ?? '',
+    },
   };
 }
 
@@ -268,6 +285,9 @@ function broadcastUdp(
     active: isDesktopActive,
     phase: eyeState.phase,
     elapsedMs: shared.computeEffectiveActiveMs(eyeState, now),
+    cycleCount: eyeState.cycleCount,
+    breakType: eyeState.currentBreakType,
+    phaseChangedAtMs: eyeState.phaseChangedAtMs,
     restRemainingMs:
       eyeState.phase === 'RESTING' && eyeState.restEndsAtMs
         ? Math.max(0, eyeState.restEndsAtMs - now)
@@ -764,6 +784,22 @@ function registerIpcHandlers(): void {
     openReleasePage(url);
     return true;
   });
+
+  ipcMain.handle('anti-eye:set-manual-peer-ip', (_e, ip: string) => {
+    const trimmed = (ip || '').trim();
+    manualPeerIp = trimmed || null;
+    udpRelay?.setManualPeerIp(manualPeerIp);
+    savePrefs();
+    broadcastUdp('beacon');
+    pushStateToWindows();
+    return manualPeerIp ?? '';
+  });
+
+  ipcMain.handle('anti-eye:ping-lan-sync', () => {
+    broadcastUdp('beacon');
+    pushStateToWindows();
+    return true;
+  });
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -781,21 +817,53 @@ if (!gotLock) {
     loadPrefs();
     eyeState = shared.onLocalActive(shared.createInitialState(Date.now()), settings, Date.now()).state;
 
-    udpRelay = new UdpPeerRelay(deviceId, (pkt) => {
-      if (pkt.type === 'settings' && pkt.settings) {
-        settings = { ...settings, ...pkt.settings, updatedAtMs: Date.now() };
+    udpRelay = new UdpPeerRelay(deviceId, (pkt, senderIp) => {
+      const now = Date.now();
+      if (senderIp && senderIp !== lastPeerIp) {
+        lastPeerIp = senderIp;
         savePrefs();
-        pushStateToWindows();
+      }
+      if (pkt.type === 'settings' && pkt.settings) {
+        const remoteUpdated = Number(pkt.settings.updatedAtMs || 0);
+        if (remoteUpdated >= settings.updatedAtMs) {
+          settings = { ...settings, ...pkt.settings, updatedAtMs: remoteUpdated || now };
+          savePrefs();
+          pushStateToWindows();
+        }
         return;
       }
-      const res = shared.onPeerPacket(eyeState, settings, pkt, isDesktopActive, Date.now());
+      const res = shared.onPeerPacket(eyeState, settings, pkt, isDesktopActive, now);
       if (res.changed) {
         eyeState = res.state;
         handleEngineEffects(res.effects);
         pushStateToWindows();
         updateTrayVisual();
       }
+      // 首次握手或超过 60 秒重新发现对端时，立即回发当前状态与节律设置，确保双端秒级对齐
+      if (pkt.deviceId !== lastHandshakePeerId || now - lastHandshakeMs > 60_000) {
+        lastHandshakePeerId = pkt.deviceId;
+        lastHandshakeMs = now;
+        broadcastUdp('beacon');
+        if (settings.updatedAtMs > 0) {
+          broadcastUdp('settings', {
+            settings: {
+              workDurationSec: settings.workDurationSec,
+              shortBreakSec: settings.shortBreakSec,
+              longBreakSec: settings.longBreakSec,
+              cyclesPerLongBreak: settings.cyclesPerLongBreak,
+              autoResetIdleSec: settings.autoResetIdleSec,
+              autoStartRest: settings.autoStartRest,
+              preBreakWarnSec: settings.preBreakWarnSec,
+              dndEnabled: settings.dndEnabled,
+              dndStart: settings.dndStart,
+              dndEnd: settings.dndEnd,
+              updatedAtMs: settings.updatedAtMs,
+            },
+          });
+        }
+      }
     });
+    udpRelay.setInitialPeers(lastPeerIp, manualPeerIp);
     udpRelay.start();
 
     registerIpcHandlers();

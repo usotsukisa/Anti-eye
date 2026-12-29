@@ -9,6 +9,12 @@ import {
   type UserSettings,
 } from '@anti-eye/shared';
 
+export interface LanSyncStatus {
+  localIps: string[];
+  peerIp: string | null;
+  manualPeerIp: string;
+}
+
 export interface DesktopSnapshot {
   state: EyeState;
   settings: UserSettings;
@@ -17,6 +23,7 @@ export interface DesktopSnapshot {
     trayLowMemoryMode: boolean;
     manualGameMode: boolean;
   };
+  lanSync?: LanSyncStatus;
 }
 
 export interface AndroidGuardHealth {
@@ -61,14 +68,16 @@ export interface AntiEyeDesktopApi {
   checkUpdate?: () => Promise<AppUpdateInfo>;
   installUpdate?: (downloadUrl: string, assetName: string) => Promise<{ ok: boolean; error?: string }>;
   openExternal?: (url: string) => Promise<boolean>;
+  setManualPeerIp?: (ip: string) => Promise<string>;
+  pingLanSync?: () => Promise<boolean>;
   onUpdateProgress?: (cb: (ev: AppUpdateProgress) => void) => () => void;
   onStateUpdate: (cb: (snap: DesktopSnapshot) => void) => () => void;
   onSoundCue: (cb: (kind: DesktopSoundKind) => void) => () => void;
 }
 
 interface CapacitorEyeGuardPlugin {
-  ensureStarted: () => Promise<{ state: EyeState; settings: UserSettings }>;
-  getSnapshot: () => Promise<{ state: EyeState; settings: UserSettings }>;
+  ensureStarted: () => Promise<{ state: EyeState; settings: UserSettings; lanSync?: LanSyncStatus }>;
+  getSnapshot: () => Promise<{ state: EyeState; settings: UserSettings; lanSync?: LanSyncStatus }>;
   performAction: (args: { action: BreakActionType; snoozeSec?: number }) => Promise<void>;
   updateSettings: (args: { patch: Partial<UserSettings> }) => Promise<void>;
   getGuardHealth: () => Promise<AndroidGuardHealth>;
@@ -84,6 +93,8 @@ interface CapacitorEyeGuardPlugin {
     assetName: string;
   }) => Promise<{ ok: boolean; needsInstallPermission?: boolean; error?: string }>;
   openExternalUrl?: (args: { url: string }) => Promise<void>;
+  setManualPeerIp?: (args: { ip: string }) => Promise<{ manualPeerIp: string }>;
+  pingLanSync?: () => Promise<void>;
   addListener?: (
     event: 'stateUpdate' | 'updateProgress',
     cb: (data: any) => void,
@@ -120,7 +131,7 @@ export function getAndroidEyeGuardPlugin(): CapacitorEyeGuardPlugin | null {
   return window.Capacitor?.Plugins?.EyeGuard ?? null;
 }
 
-const FALLBACK_VERSION = '2.2.0';
+const FALLBACK_VERSION = '2.2.1';
 const GITHUB_RELEASES_URL = 'https://github.com/usotsukisa/Anti-eye/releases';
 
 function compareSemver(a: string, b: string): number {
@@ -290,6 +301,7 @@ export interface AppSnapshot {
     trayLowMemoryMode: boolean;
     manualGameMode: boolean;
   };
+  lanSync: LanSyncStatus;
 }
 
 const WEB_SETTINGS_STORAGE = 'anti_eye_v2_web_settings';
@@ -327,6 +339,7 @@ export class AntiEyeController {
       state: activeInit,
       settings,
       desktop: { autoLaunch: false, trayLowMemoryMode: true, manualGameMode: false },
+      lanSync: { localIps: [], peerIp: null, manualPeerIp: '' },
     };
   }
 
@@ -357,12 +370,18 @@ export class AntiEyeController {
     if (isElectronDesktop() && window.antiEyeDesktop) {
       const api = window.antiEyeDesktop;
       const snap = await api.getSnapshot();
-      this.snapshot = snap;
+      this.snapshot = {
+        ...snap,
+        lanSync: snap.lanSync ?? this.snapshot.lanSync,
+      };
       this.emit();
 
       this.cleanups.push(
         api.onStateUpdate((next) => {
-          this.snapshot = next;
+          this.snapshot = {
+            ...next,
+            lanSync: next.lanSync ?? this.snapshot.lanSync,
+          };
           this.emit();
         }),
       );
@@ -383,6 +402,7 @@ export class AntiEyeController {
             ...this.snapshot,
             state: res.state,
             settings: { ...DEFAULT_SETTINGS, ...res.settings },
+            lanSync: res.lanSync ?? this.snapshot.lanSync,
           };
           this.emit();
         }
@@ -401,6 +421,7 @@ export class AntiEyeController {
                 settings: data.settings
                   ? { ...DEFAULT_SETTINGS, ...data.settings }
                   : this.snapshot.settings,
+                lanSync: data.lanSync ?? this.snapshot.lanSync,
               };
               this.emit();
             }),
@@ -425,6 +446,7 @@ export class AntiEyeController {
                   settings: res.settings
                     ? { ...DEFAULT_SETTINGS, ...res.settings }
                     : this.snapshot.settings,
+                  lanSync: res.lanSync ?? this.snapshot.lanSync,
                 };
                 this.emit();
               }
@@ -517,6 +539,29 @@ export class AntiEyeController {
     const actual = await window.antiEyeDesktop.setTrayLowMemoryMode(enabled);
     this.snapshot = { ...this.snapshot, desktop: { ...this.snapshot.desktop, trayLowMemoryMode: actual } };
     this.emit();
+  }
+
+  async setManualPeerIp(ip: string): Promise<void> {
+    const clean = ip.trim();
+    if (window.antiEyeDesktop?.setManualPeerIp) {
+      await window.antiEyeDesktop.setManualPeerIp(clean);
+      return;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin?.setManualPeerIp) {
+      await Promise.resolve(androidPlugin.setManualPeerIp({ ip: clean }));
+    }
+  }
+
+  async pingLanSync(): Promise<void> {
+    if (window.antiEyeDesktop?.pingLanSync) {
+      await window.antiEyeDesktop.pingLanSync();
+      return;
+    }
+    const androidPlugin = getAndroidEyeGuardPlugin();
+    if (androidPlugin?.pingLanSync) {
+      await Promise.resolve(androidPlugin.pingLanSync());
+    }
   }
 
   destroy(): void {

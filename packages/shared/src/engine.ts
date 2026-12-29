@@ -70,6 +70,7 @@ export function createInitialState(nowMs: number = Date.now()): EyeState {
     afterGame: false,
     peer: null,
     handoffNotice: null,
+    phaseChangedAtMs: 0,
     updatedAtMs: nowMs,
   };
 }
@@ -301,33 +302,173 @@ export function onPeerPacket(
     updatedAtMs: nowMs,
   };
 
+  const clocksClose = Math.abs(packet.ts - nowMs) < 120_000;
+  const remotePhaseTs =
+    clocksClose && typeof packet.phaseChangedAtMs === 'number' ? packet.phaseChangedAtMs : 0;
+  const localPhaseTs = prev.phaseChangedAtMs || 0;
+  const remoteHasNewerPhase = remotePhaseTs > localPhaseTs + 1500;
+  const syncedCycle =
+    typeof packet.cycleCount === 'number' && packet.cycleCount >= 0
+      ? packet.cycleCount
+      : state.cycleCount;
+
   // 对端主动执行休息/推迟/暂停/恢复 -> 本机立刻同步！
   if (packet.type === 'action' && packet.action) {
-    // 防止正在休息时重复收到 start_rest 导致倒计时被重置
-    if (packet.action === 'start_rest' && prev.phase === 'RESTING') {
+    // 防止正在休息且长短休类型一致时重复收到 start_rest 导致倒计时被重置
+    if (
+      packet.action === 'start_rest' &&
+      prev.phase === 'RESTING' &&
+      (!packet.breakType || packet.breakType === prev.currentBreakType)
+    ) {
       return { state, effects: {}, changed: false };
     }
+
+    if (packet.action === 'start_rest') {
+      const breakType = packet.breakType ?? getNextBreakType(syncedCycle, settings);
+      const durMs =
+        typeof packet.restRemainingMs === 'number' && packet.restRemainingMs > 2_000
+          ? packet.restRemainingMs
+          : getBreakDurationMs(breakType, settings);
+      const restState: EyeState = {
+        ...state,
+        phase: 'RESTING',
+        cycleCount: syncedCycle,
+        currentBreakType: breakType,
+        accumulatedActiveMs: 0,
+        activeSegmentStartMs: null,
+        nextBreakAtMs: null,
+        snoozeUntilMs: null,
+        restEndsAtMs: nowMs + durMs,
+        preBreakWarned: false,
+        breakDeferredByGame: false,
+        afterGame: false,
+        handoffNotice: `已与 ${packet.deviceName} 同步远眺`,
+        phaseChangedAtMs: Math.max(nowMs, remotePhaseTs),
+      };
+      return {
+        state: restState,
+        effects: localActive ? { restStarted: true } : {},
+        changed: true,
+      };
+    }
+
     const actRes = applyBreakAction(state, settings, packet.action, localActive, nowMs, packet.snoozeSec);
+    const mergedState: EyeState = {
+      ...actRes.state,
+      peer,
+      cycleCount:
+        typeof packet.cycleCount === 'number' ? packet.cycleCount : actRes.state.cycleCount,
+      currentBreakType: getNextBreakType(
+        typeof packet.cycleCount === 'number' ? packet.cycleCount : actRes.state.cycleCount,
+        settings,
+      ),
+      phaseChangedAtMs: Math.max(actRes.state.phaseChangedAtMs, remotePhaseTs),
+    };
     // 若本机处于空闲态（比如用户正在用另一台设备），静默同步状态但不弹出本地打扰提示
     const quietEffects = localActive ? actRes.effects : {};
     return {
-      state: { ...actRes.state, peer },
+      state: mergedState,
       effects: quietEffects,
       changed: true,
     };
   }
 
-  // 对端正在休息中（即使 action 丢包，通过心跳包也能立刻同步，绝不各自打架！）
+  // 权威阶段时间戳兜底：即使 action UDP 丢包，下一次 4 秒心跳也会强制对齐两端阶段（杜绝手机休完 20s 电脑还在休 5m！）
+  if (remoteHasNewerPhase) {
+    const workMs = settings.workDurationSec * 1000;
+
+    if (
+      (packet.phase === 'ACTIVE' || packet.phase === 'IDLE') &&
+      (prev.phase === 'RESTING' || prev.phase === 'BREAK_DUE' || prev.phase === 'SNOOZED')
+    ) {
+      const clamped = Math.min(workMs - 2000, Math.max(0, packet.elapsedMs));
+      const nextState: EyeState = {
+        ...state,
+        phase: localActive ? 'ACTIVE' : 'IDLE',
+        cycleCount: syncedCycle,
+        currentBreakType: getNextBreakType(syncedCycle, settings),
+        accumulatedActiveMs: clamped,
+        activeSegmentStartMs: localActive ? nowMs : null,
+        lastActiveAtMs: nowMs,
+        nextBreakAtMs: localActive ? nowMs + Math.max(2000, workMs - clamped) : null,
+        restEndsAtMs: null,
+        snoozeUntilMs: null,
+        preBreakWarned: false,
+        breakDeferredByGame: false,
+        afterGame: false,
+        handoffNotice: `已与 ${packet.deviceName} 同步结束休息`,
+        phaseChangedAtMs: remotePhaseTs,
+      };
+      return {
+        state: nextState,
+        effects: prev.phase === 'RESTING' && localActive ? { restCompleted: true } : {},
+        changed: true,
+      };
+    }
+
+    if (packet.phase === 'PAUSED' && prev.phase !== 'PAUSED') {
+      return {
+        state: {
+          ...state,
+          phase: 'PAUSED',
+          cycleCount: syncedCycle,
+          currentBreakType: getNextBreakType(syncedCycle, settings),
+          activeSegmentStartMs: null,
+          nextBreakAtMs: null,
+          restEndsAtMs: null,
+          snoozeUntilMs: null,
+          preBreakWarned: false,
+          handoffNotice: `已与 ${packet.deviceName} 同步暂停`,
+          phaseChangedAtMs: remotePhaseTs,
+        },
+        effects: {},
+        changed: true,
+      };
+    }
+
+    if (
+      (packet.phase === 'ACTIVE' || packet.phase === 'IDLE') &&
+      (prev.phase === 'ACTIVE' || prev.phase === 'IDLE') &&
+      packet.elapsedMs < 20_000 &&
+      computeEffectiveActiveMs(prev, nowMs) > 60_000
+    ) {
+      const clamped = Math.max(0, packet.elapsedMs);
+      return {
+        state: {
+          ...state,
+          cycleCount: syncedCycle,
+          currentBreakType: getNextBreakType(syncedCycle, settings),
+          accumulatedActiveMs: clamped,
+          activeSegmentStartMs: state.phase === 'ACTIVE' ? nowMs : null,
+          lastActiveAtMs: nowMs,
+          nextBreakAtMs: state.phase === 'ACTIVE' ? nowMs + Math.max(2000, workMs - clamped) : null,
+          preBreakWarned: false,
+          handoffNotice: `已与 ${packet.deviceName} 同步新一轮计时`,
+          phaseChangedAtMs: remotePhaseTs,
+        },
+        effects: {},
+        changed: true,
+      };
+    }
+  }
+
+  // 对端正在休息中（即使 action 丢包或长短休时长不一致，心跳包也立刻对齐为同一轮休息！）
   if (
     packet.phase === 'RESTING' &&
-    prev.phase !== 'RESTING' &&
     prev.phase !== 'PAUSED' &&
     typeof packet.restRemainingMs === 'number' &&
-    packet.restRemainingMs > 2_000
+    packet.restRemainingMs > 2_000 &&
+    (prev.phase !== 'RESTING' ||
+      (remoteHasNewerPhase &&
+        ((packet.breakType && packet.breakType !== prev.currentBreakType) ||
+          (prev.restEndsAtMs !== null && Math.abs(prev.restEndsAtMs - nowMs - packet.restRemainingMs) > 10_000))))
   ) {
+    const breakType = packet.breakType ?? getNextBreakType(syncedCycle, settings);
     const restState: EyeState = {
       ...state,
       phase: 'RESTING',
+      cycleCount: syncedCycle,
+      currentBreakType: breakType,
       accumulatedActiveMs: 0,
       activeSegmentStartMs: null,
       nextBreakAtMs: null,
@@ -335,10 +476,11 @@ export function onPeerPacket(
       restEndsAtMs: nowMs + packet.restRemainingMs,
       preBreakWarned: false,
       handoffNotice: `已与 ${packet.deviceName} 同步远眺`,
+      phaseChangedAtMs: Math.max(localPhaseTs, remotePhaseTs || nowMs),
     };
     return {
       state: restState,
-      effects: localActive ? { restStarted: true } : {},
+      effects: prev.phase !== 'RESTING' && localActive ? { restStarted: true } : {},
       changed: true,
     };
   }
@@ -355,12 +497,15 @@ export function onPeerPacket(
       state: {
         ...state,
         phase: 'SNOOZED',
+        cycleCount: syncedCycle,
+        currentBreakType: getNextBreakType(syncedCycle, settings),
         activeSegmentStartMs: null,
         restEndsAtMs: null,
         snoozeUntilMs: nowMs + packet.snoozeRemainingMs,
         nextBreakAtMs: nowMs + packet.snoozeRemainingMs,
         preBreakWarned: false,
         handoffNotice: `已与 ${packet.deviceName} 同步推迟`,
+        phaseChangedAtMs: Math.max(localPhaseTs, remotePhaseTs || nowMs),
       },
       effects: {},
       changed: true,
@@ -371,6 +516,19 @@ export function onPeerPacket(
   if (packet.inGame && !localActive) {
     state.handoffNotice = `${packet.deviceName} 正在游戏中`;
     return { state, effects: {}, changed: true };
+  }
+
+  // 同步轮次（避免一端短休 20s、另一端长休 5m）
+  if (
+    typeof packet.cycleCount === 'number' &&
+    packet.cycleCount !== state.cycleCount &&
+    (remotePhaseTs >= localPhaseTs || packet.cycleCount > state.cycleCount)
+  ) {
+    state = {
+      ...state,
+      cycleCount: packet.cycleCount,
+      currentBreakType: getNextBreakType(packet.cycleCount, settings),
+    };
   }
 
   // 2 秒精准收敛：无论本机是 ACTIVE 还是 IDLE，只要对端进度领先 >= 2 秒就立即对齐（不双倍计时，也绝不错峰打架）
@@ -430,6 +588,7 @@ export function onGameStateChange(
   if (prev.breakDeferredByGame || prev.phase === 'BREAK_DUE') {
     next.breakDeferredByGame = false;
     next.afterGame = true;
+    next.phaseChangedAtMs = nowMs;
     if (settings.autoStartRest) {
       const durMs = getBreakDurationMs(next.currentBreakType, settings);
       next.phase = 'RESTING';
@@ -461,6 +620,7 @@ export function applyBreakAction(
   const next: EyeState = {
     ...prev,
     breakDeferredByGame: false,
+    phaseChangedAtMs: nowMs,
     updatedAtMs: nowMs,
   };
 
@@ -653,6 +813,7 @@ export function tickEyeState(
         restEndsAtMs: nowMs + durMs,
         preBreakWarned: false,
         afterGame: false,
+        phaseChangedAtMs: nowMs,
         updatedAtMs: nowMs,
       };
       effects.restStarted = true;
@@ -668,6 +829,7 @@ export function tickEyeState(
         currentBreakType: getNextBreakType(state.cycleCount, settings),
         preBreakWarned: false,
         afterGame: false,
+        phaseChangedAtMs: nowMs,
         updatedAtMs: nowMs,
       };
       effects.breakDue = true;

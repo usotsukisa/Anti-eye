@@ -19,9 +19,10 @@ import {
   Sparkles,
   Sun,
   Volume2,
+  Wifi,
   Zap,
 } from 'lucide-react';
-import type { UserSettings } from '@anti-eye/shared';
+import type { PeerInfo, UserSettings } from '@anti-eye/shared';
 import { playChime } from '../services/audio';
 import {
   checkAppUpdate,
@@ -34,11 +35,14 @@ import {
   type AndroidGuardHealth,
   type AppUpdateInfo,
   type AppUpdateProgress,
+  type LanSyncStatus,
 } from '../services/platform';
 import { MD3_PALETTES, type ThemeMode, type ThemeSeedId } from '../theme/md3';
 
 interface SettingsPageProps {
   settings: UserSettings;
+  peer: PeerInfo | null;
+  lanSync: LanSyncStatus;
   themeSeed: ThemeSeedId;
   themeMode: ThemeMode;
   isDesktop: boolean;
@@ -51,6 +55,8 @@ interface SettingsPageProps {
   onChangeThemeMode: (mode: ThemeMode) => void;
   onToggleAutoLaunch: (enabled: boolean) => void;
   onToggleTrayLowMemoryMode: (enabled: boolean) => void;
+  onSetManualPeerIp: (ip: string) => void;
+  onPingLanSync: () => void;
 }
 
 const PRESETS: Array<{
@@ -102,6 +108,8 @@ const Md3Switch: React.FC<{ checked: boolean; onChange: (next: boolean) => void;
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
+  peer,
+  lanSync,
   themeSeed,
   themeMode,
   isDesktop,
@@ -114,15 +122,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onChangeThemeMode,
   onToggleAutoLaunch,
   onToggleTrayLowMemoryMode,
+  onSetManualPeerIp,
+  onPingLanSync,
 }) => {
   const isAndroid = isCapacitorNative();
   const [gameProcessText, setGameProcessText] = useState((settings.gameProcesses || []).join(', '));
+  const [manualPeerInput, setManualPeerInput] = useState(lanSync.manualPeerIp || '');
+  const [syncPinged, setSyncPinged] = useState(false);
   const [health, setHealth] = useState<AndroidGuardHealth | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('2.2.0');
+  const [appVersion, setAppVersion] = useState<string>('2.2.1');
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(initialUpdateInfo);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setManualPeerInput(lanSync.manualPeerIp || '');
+  }, [lanSync.manualPeerIp]);
+
+  const peerConnected = Boolean(peer && Date.now() - peer.lastSeenMs < 45_000);
 
   useEffect(() => {
     if (initialUpdateInfo) setUpdateInfo(initialUpdateInfo);
@@ -658,6 +676,69 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* 5.5 局域网双端同步状态（自动绕过 Clash/VPN 代理，支持可选对端 IP 兜底） */}
+      <section className="md3-card">
+        <div className="md3-card-header">
+          <div className="md3-card-title">
+            <Wifi size={18} color="var(--md-primary)" />
+            局域网双端同步
+          </div>
+          <span className={`md3-chip ${peerConnected ? 'md3-chip-active' : ''}`}>
+            {peerConnected && peer ? `已同步 · ${peer.deviceName}` : '等待同 Wi-Fi 设备'}
+          </span>
+        </div>
+
+        <div className="setting-row">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>
+              本机局域网 IP：{lanSync.localIps.length > 0 ? lanSync.localIps.join(' / ') : '未检测到'}
+            </div>
+            <div className="md3-muted">
+              {peerConnected && peer
+                ? `已直连对端${lanSync.peerIp ? ` (${lanSync.peerIp})` : ''}，自动同步倒计时、长短休与完成状态`
+                : '已自动绕过 Clash/VPN 虚拟网卡直走物理 Wi-Fi；同路由器下双端均升级后秒连'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="md3-btn md3-btn-tonal"
+            style={{ height: 36, padding: '0 14px', fontSize: 13 }}
+            onClick={() => {
+              onPingLanSync();
+              setSyncPinged(true);
+              window.setTimeout(() => setSyncPinged(false), 1800);
+            }}
+          >
+            <RefreshCw size={14} />
+            {syncPinged ? '已发送探测' : '立即同步'}
+          </button>
+        </div>
+
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <label className="md3-muted">
+            对端固定 IP（一般留空即可；仅当路由器屏蔽局域网广播时填入另一台设备的 IP）
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="text"
+              className="md3-input"
+              style={{ height: 40 }}
+              value={manualPeerInput}
+              onChange={(e) => setManualPeerInput(e.target.value)}
+              placeholder={isDesktop ? '例如手机局域网 IP：192.168.5.xx' : '例如电脑局域网 IP：192.168.5.15'}
+            />
+            <button
+              type="button"
+              className="md3-btn md3-btn-tonal"
+              style={{ height: 40, flexShrink: 0 }}
+              onClick={() => onSetManualPeerIp(manualPeerInput)}
+            >
+              保存
+            </button>
+          </div>
         </div>
       </section>
 

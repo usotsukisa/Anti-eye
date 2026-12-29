@@ -465,6 +465,23 @@ class EyeGuardPlugin : Plugin() {
         call.resolve()
     }
 
+    @PluginMethod
+    fun setManualPeerIp(call: PluginCall) {
+        val ip = (call.getString("ip") ?: "").trim()
+        val intent = Intent(context, EyeGuardService::class.java).apply {
+            action = EyeGuardService.ACTION_SET_MANUAL_PEER_IP
+            putExtra(EyeGuardService.EXTRA_MANUAL_PEER_IP, ip)
+        }
+        launchService(intent)
+        call.resolve(JSObject().put("manualPeerIp", ip))
+    }
+
+    @PluginMethod
+    fun pingLanSync(call: PluginCall) {
+        launchService(Intent(context, EyeGuardService::class.java).setAction(EyeGuardService.ACTION_PING_LAN_SYNC))
+        call.resolve()
+    }
+
     private fun getCurrentVersionName(): String {
         return try {
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

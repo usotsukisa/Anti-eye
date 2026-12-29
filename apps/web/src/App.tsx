@@ -126,7 +126,7 @@ export const App: React.FC = () => {
     controllerRef.current?.updateSettings(patch).catch(() => {});
   };
 
-  const { state, settings, desktop } = snapshot;
+  const { state, settings, desktop, lanSync } = snapshot;
   const { remainingMs, progress } = computeCountdown(state, settings, nowMs);
 
   // Windows 独立全屏/居中休息提醒窗口
@@ -169,6 +169,8 @@ export const App: React.FC = () => {
         ) : (
           <SettingsPage
             settings={settings}
+            peer={state.peer}
+            lanSync={lanSync}
             themeSeed={themeSeed}
             themeMode={themeMode}
             isDesktop={isDesktop}
@@ -181,6 +183,8 @@ export const App: React.FC = () => {
             onChangeThemeMode={setThemeMode}
             onToggleAutoLaunch={(en) => controllerRef.current?.setAutoLaunch(en)}
             onToggleTrayLowMemoryMode={(en) => controllerRef.current?.setTrayLowMemoryMode(en)}
+            onSetManualPeerIp={(ip) => controllerRef.current?.setManualPeerIp(ip)}
+            onPingLanSync={() => controllerRef.current?.pingLanSync()}
           />
         )}
       </NavigationShell>

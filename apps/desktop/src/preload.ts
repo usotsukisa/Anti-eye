@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('antiEyeDesktop', {
   installUpdate: (downloadUrl: string, assetName: string) =>
     ipcRenderer.invoke('anti-eye:install-update', { downloadUrl, assetName }),
   openExternal: (url: string) => ipcRenderer.invoke('anti-eye:open-external', url),
+  setManualPeerIp: (ip: string) => ipcRenderer.invoke('anti-eye:set-manual-peer-ip', ip),
+  pingLanSync: () => ipcRenderer.invoke('anti-eye:ping-lan-sync'),
   onUpdateProgress: (cb: (ev: unknown) => void) => {
     const listener = (_e: unknown, ev: unknown) => cb(ev);
     ipcRenderer.on('anti-eye:update-progress', listener);

@@ -69,6 +69,7 @@ export interface EyeState {
   afterGame: boolean;
   peer: PeerInfo | null;
   handoffNotice: string | null;
+  phaseChangedAtMs: number;
   updatedAtMs: number;
 }
 
@@ -83,6 +84,9 @@ export interface UdpRelayPacket {
   active: boolean;
   phase: EyePhase;
   elapsedMs: number;
+  cycleCount?: number;
+  breakType?: BreakType;
+  phaseChangedAtMs?: number;
   restRemainingMs?: number;
   snoozeRemainingMs?: number;
   inGame: boolean;

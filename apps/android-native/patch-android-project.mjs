@@ -65,7 +65,7 @@ if (!gradle.includes('compileOptions')) {
 // 3.5 自动递增 versionCode 与固定正式 Release 签名配置（覆盖升级无缝保留权限）
 const rawCode = Number(process.env.ANDROID_VERSION_CODE || 1);
 const versionCode = Number.isFinite(rawCode) ? 100 + rawCode : 101;
-const versionName = (process.env.ANDROID_VERSION_NAME || '2.2.0').trim();
+const versionName = (process.env.ANDROID_VERSION_NAME || '2.2.1').trim();
 gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
 gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
 
