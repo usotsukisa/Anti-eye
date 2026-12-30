@@ -8,6 +8,8 @@
     "apps/*"
   ],
   "scripts": {
+    "check": "node scripts/check-css.mjs && node scripts/check-contracts.mjs",
+    "check:lan": "node scripts/check-lan.mjs",
     "build": "npm run build --workspace=@anti-eye/shared && npm run build --workspace=@anti-eye/web && npm run build --workspace=@anti-eye/desktop",
     "build:shared": "npm run build --workspace=@anti-eye/shared",
     "build:web": "npm run build --workspace=@anti-eye/web",

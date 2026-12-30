@@ -18,8 +18,9 @@ jobs:
           node-version: 24
       - name: Install dependencies
         run: npm install
-      - name: Run tests & build all packages
+      - name: Run checks, tests & build all packages
         run: |
+          npm run check
           npm test
           npm run build
       - name: Package Windows NSIS Installer
